@@ -3,7 +3,7 @@
 pkgname=device-xiaomi-redwood
 pkgdesc="Xiaomi POCO X5 Pro 5G / Redmi Note 12 Pro Speed"
 pkgver=1
-pkgrel=17
+pkgrel=18
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -47,6 +47,8 @@ source="
 	81-libssc-xiaomi-redwood.rules
 	90_redwood-cbd.gschema.override
 	70-redwood-lirc.rules
+	redwood-dual-sim.sh
+	redwood-dual-sim.service
 "
 
 build() {
@@ -91,6 +93,15 @@ package() {
 	ln -s ../redwood-firmware-setup.service \
 		"$pkgdir"/usr/lib/systemd/system/sysinit.target.wants/redwood-firmware-setup.service
 
+	# Dual SIM: both subscriptions must be activated with the radio off
+	install -Dm755 "$srcdir"/redwood-dual-sim.sh \
+		"$pkgdir"/usr/libexec/redwood-dual-sim
+	install -Dm644 -t "$pkgdir"/usr/lib/systemd/system \
+		"$srcdir"/redwood-dual-sim.service
+	mkdir -p "$pkgdir"/usr/lib/systemd/system/multi-user.target.wants
+	ln -s ../redwood-dual-sim.service \
+		"$pkgdir"/usr/lib/systemd/system/multi-user.target.wants/redwood-dual-sim.service
+
 	# Suspend: the Bluetooth UART wake IRQ aborts every suspend attempt
 	install -Dm644 "$srcdir"/72-redwood-bt-nowake.rules \
 		-t "$pkgdir"/usr/lib/udev/rules.d
@@ -119,7 +130,7 @@ package() {
 
 
 sha512sums="
-a20d359bd6cf77faccd712cc5ff589eb0adb1932bb6628fe2b973753d56c02ee7cb3d7af784beb3e85dabe87a85320b8a501aae1574397bafda9a78d258860c2  deviceinfo
+934b74f7d5398909ea6f1e44cfaeca5d9345a8af02bd25ce4cb60ed773ec06bd8bf703bc3bcd7d4d1ef2d1f2574456ec6eca22cb3a6e07b2720e0da729d1d723  deviceinfo
 c0634ddd66ecfe4b39e8bff0b17ea141303d8827d7d498c2a9f19729566f0d5a3900c78ac8c71e8ef5d68e67c625d551e67c790ea01b103fcf38848e8aebfdf1  modules-initfs
 96d0ed8d44da688a30aff6fc12b480ee99eba9b298b0b9f38a0e93e2495474cc51cae0378139503a204652e62eee4c5d7853f61d51d851dd51fc361dcebc0ab5  ucm-redwood.conf
 1915c7bb6173b5e6ce42316bfd2a65f34ab5649aa3c4525a4e98c775c19d0cb6be782013789c68abef9e7cae703781c03263795f25efe61e0f51f486cb477b3f  ucm-HiFi.conf
@@ -137,4 +148,6 @@ b12e6e9bdec6b750cde615a730ffdc632253a348d728d2fa1e6e8d87bb9db60487f1d9bd28d35141
 0f060e9bd7834ce9962e3e32dcd3d5276b7381e55fe10782282e235f56661741134915c63cdbc541a3a94b63c262c70038890aae01bbc82582007d7480fea2de  81-libssc-xiaomi-redwood.rules
 0360050ba16732556269426717d9637cd69a6690be0fc756e3894acfbb7fbe7c3f3b6b6a076fcd04816d024cc2c5a99fe564cc52298d296e6350c738fcdab409  90_redwood-cbd.gschema.override
 7080344c5c40f7f8ef244c8470a7aac7d1d1ed4f81dc9d0d734b299fc33b08570bc86ff1700c8f315590893e99a2a57d1255387ce741f0d4099187f1c28b2e76  70-redwood-lirc.rules
+99fe697b656c8072c1f54d83ef189ed6bdc200fc002c584cff893a3fd6b427f4b1a85ef50af99506c2579adfbd418cfdfdc29081ebb8ebbb5a6fdc5d8652fefd  redwood-dual-sim.sh
+e4972b388fa009fb5de93c513b2f74d6e28d6babf4b58de504df0036fd085dad2acb8661722333005a143f0663fa63806e6e35d00c39feb3619c0be684dca59f  redwood-dual-sim.service
 "

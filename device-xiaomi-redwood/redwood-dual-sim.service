@@ -1,0 +1,12 @@
+[Unit]
+Description=Activate both SIM cards
+After=msm-modem-uim-selection.service
+Before=ModemManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/redwood-dual-sim
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target
