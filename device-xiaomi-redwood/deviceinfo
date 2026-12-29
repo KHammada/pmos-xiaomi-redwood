@@ -15,7 +15,9 @@ deviceinfo_year="2023"
 deviceinfo_dtb="qcom/sm7325-xiaomi-redwood-ft"
 deviceinfo_append_dtb="true"
 deviceinfo_arch="aarch64"
-deviceinfo_flash_kernel_on_update="true"
+# Never flash from the running system: under a RAM boot it overwrites the
+# Android kernel in boot_a/b.
+deviceinfo_flash_kernel_on_update="false"
 
 # Device related
 deviceinfo_drm="true"
