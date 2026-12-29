@@ -27,3 +27,8 @@ s = re.sub(r"(?m)^pkgrel=\d+$", "pkgrel=100", s)
 open(p, "w").write(s)
 PY
 echo "Patched $K/APKBUILD; now run: pmbootstrap checksum linux-postmarketos-qcom-sc7280"
+
+# ModemManager with the dual-SIM slot fix; pkgrel=100 outranks Alpine's build.
+M="$(pmbootstrap config aports)/temp/modemmanager"
+mkdir -p "$M"
+cp "$here"/../modemmanager/* "$M/"

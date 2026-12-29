@@ -1,0 +1,91 @@
+From fd7977e933d9d94856c6223bbe0a687c6fe161af Mon Sep 17 00:00:00 2001
+From: Karam <335943971+KHammada@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:38:05 +0300
+Subject: [PATCH] shared-qmi: keep the first logical slot when two SIMs are
+ active
+
+With dual SIM dual standby both slots report ACTIVE and the last one won.
+The SIM object then came from slot 2 while the swap check reads the ICCID
+through the primary GW session (slot 1), so the modem was reprobed forever.
+---
+ src/mm-shared-qmi.c | 32 +++++++++++++++++++++++++++++---
+ 1 file changed, 29 insertions(+), 3 deletions(-)
+
+diff --git a/src/mm-shared-qmi.c b/src/mm-shared-qmi.c
+index 785a3324..82e6e663 100644
+--- a/src/mm-shared-qmi.c
++++ b/src/mm-shared-qmi.c
+@@ -3343,6 +3343,23 @@ mm_shared_qmi_load_sim_slots_finish (MMIfaceModem  *self,
+     return TRUE;
+ }
+ 
++/* Several slots can be ACTIVE at once (dual SIM dual standby). Prefer a slot
++ * holding a card, then the lowest logical id: the primary GW session, used to
++ * read the SIM, lives there. Picking another slot looks like a SIM swap. */
++static gboolean
++slot_preferred (const QmiPhysicalSlotStatusSlot *slot,
++                guint                            chosen_logical_id,
++                gboolean                         chosen_has_card)
++{
++    gboolean has_card = slot->iccid->len > 0;
++
++    if (!chosen_logical_id)
++        return TRUE;
++    if (has_card != chosen_has_card)
++        return has_card;
++    return slot->logical_slot < chosen_logical_id;
++}
++
+ static void
+ uim_get_slot_status_ready (QmiClientUim *client,
+                            GAsyncResult *res,
+@@ -3399,6 +3416,7 @@ uim_get_slot_status_ready (QmiClientUim *client,
+     ctx->sim_slots = g_ptr_array_new_full (physical_slots->len, (GDestroyNotify) sim_slot_free);
+ 
+     for (i = 0; i < physical_slots->len; i++) {
++        gboolean                        active_has_card = FALSE;
+         QmiPhysicalSlotStatusSlot      *slot_status;
+         QmiPhysicalSlotInformationSlot *slot_info;
+         MMBaseSim                      *sim;
+@@ -3412,8 +3430,13 @@ uim_get_slot_status_ready (QmiClientUim *client,
+         slot_status = &g_array_index (physical_slots, QmiPhysicalSlotStatusSlot, i);
+         if (slot_status->physical_slot_status == QMI_UIM_SLOT_STATE_ACTIVE) {
+             sim_active = TRUE;
+-            ctx->active_logical_id = slot_status->logical_slot;
+-            ctx->active_slot_number = i + 1;
++            if (ctx->active_slot_number)
++                active_has_card = g_array_index (physical_slots, QmiPhysicalSlotStatusSlot,
++                                                 ctx->active_slot_number - 1).iccid->len > 0;
++            if (slot_preferred (slot_status, ctx->active_logical_id, active_has_card)) {
++                ctx->active_logical_id = slot_status->logical_slot;
++                ctx->active_slot_number = i + 1;
++            }
+         }
+ 
+         if (!slot_status->iccid->len) {
+@@ -3547,6 +3570,7 @@ uim_switch_get_slot_status_ready (QmiClientUim *client,
+     guint              i;
+     guint              active_logical_id = 0;
+     guint              active_slot_number;
++    gboolean           active_has_card = FALSE;
+     guint              slot_number;
+ 
+     self = g_task_get_source_object (task);
+@@ -3572,11 +3596,13 @@ uim_switch_get_slot_status_ready (QmiClientUim *client,
+ 
+         /* We look for the currently ACTIVE SIM card only! */
+         slot_status = &g_array_index (physical_slots, QmiPhysicalSlotStatusSlot, i);
+-        if (slot_status->physical_slot_status != QMI_UIM_SLOT_STATE_ACTIVE)
++        if (slot_status->physical_slot_status != QMI_UIM_SLOT_STATE_ACTIVE ||
++            !slot_preferred (slot_status, active_logical_id, active_has_card))
+             continue;
+ 
+         active_logical_id = slot_status->logical_slot;
+         active_slot_number = i + 1;
++        active_has_card = slot_status->iccid->len > 0;
+     }
+ 
+     if (!active_logical_id) {
+-- 
+2.98.0
+
