@@ -43,7 +43,8 @@ Bring-up requirements found on this device:
 | `firmware-xiaomi-redwood/` | optional firmware package built from your own phone's blobs (`tools/collect-firmware.sh`); not needed, see below |
 | `dts/` | mainline device tree for sc7280-mainline/linux |
 | `kernel/` | patch adding the DTS to the kernel, plus a script to apply it (and simpledrm) to pmaports |
-| `modemmanager/` | Alpine aport plus a fix for the endless modem reprobe with two active SIMs |
+| `modemmanager/` | Alpine aport plus dual-SIM fixes: endless modem reprobe, and SMS reception on SIM 2 |
+| `libqmi/` | Alpine aport plus the WMS message the SIM 2 fix needs |
 | `docs/BRINGUP.md` | step-by-step bring-up checklist |
 
 ## Using with pmbootstrap

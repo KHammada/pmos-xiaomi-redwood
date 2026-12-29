@@ -28,7 +28,12 @@ open(p, "w").write(s)
 PY
 echo "Patched $K/APKBUILD; now run: pmbootstrap checksum linux-postmarketos-qcom-sc7280"
 
-# ModemManager with the dual-SIM slot fix; pkgrel=100 outranks Alpine's build.
+# ModemManager with the dual-SIM fixes; its pkgrel outranks Alpine's build.
 M="$(pmbootstrap config aports)/temp/modemmanager"
 mkdir -p "$M"
 cp "$here"/../modemmanager/* "$M/"
+
+# libqmi with the WMS Bind Subscription message ModemManager needs for SIM 2.
+Q="$(pmbootstrap config aports)/temp/libqmi"
+mkdir -p "$Q"
+cp "$here"/../libqmi/* "$Q/"

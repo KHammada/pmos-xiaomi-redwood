@@ -1,0 +1,25 @@
+diff --git a/data/qmi-service-wms.json b/data/qmi-service-wms.json
+index 8a0231e..cdf2da5 100644
+--- a/data/qmi-service-wms.json
++++ b/data/qmi-service-wms.json
+@@ -768,6 +768,20 @@
+                       "public-format" : "gboolean" } ],
+      "output"  : [  { "common-ref"    : "Operation Result" } ] },
+ 
++  // *********************************************************************************
++  {  "name"    : "Bind Subscription",
++     "type"    : "Message",
++     "service" : "WMS",
++     "id"      : "0x004C",
++     "since"   : "1.40",
++     "input"   : [  { "name"      : "Subscription",
++                      "id"        : "0x01",
++                      "mandatory" : "yes",
++                      "type"      : "TLV",
++                      "since"     : "1.40",
++                      "format"    : "guint8" } ],
++     "output"  : [  { "common-ref" : "Operation Result" } ] },
++
+   // *********************************************************************************
+   {  "name"    : "Get Transport Network Registration Status",
+      "type"    : "Message",
