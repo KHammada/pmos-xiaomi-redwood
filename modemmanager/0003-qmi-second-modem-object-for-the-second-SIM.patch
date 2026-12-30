@@ -21,8 +21,8 @@ Needs WMS, Voice and NAS Bind Subscription in libqmi.
  src/mm-modem-helpers-qmi.h             |   1 +
  src/mm-port-qmi.c                      | 190 ++++++++++++-
  src/mm-port-qmi.h                      |  13 +
- src/mm-sim-qmi.c                       |  37 ++-
- 14 files changed, 1072 insertions(+), 46 deletions(-)
+ src/mm-sim-qmi.c                       |  74 ++++-
+ 14 files changed, 1109 insertions(+), 46 deletions(-)
 
 diff --git a/src/meson.build b/src/meson.build
 index 78d8794d..1e671c2f 100644
@@ -1448,7 +1448,7 @@ index 148067fa..8e19a4ba 100644
                                               QmiService            service,
                                               guint                 flag,
 diff --git a/src/mm-sim-qmi.c b/src/mm-sim-qmi.c
-index f06f4808..dc3062d5 100644
+index f06f4808..6413c52c 100644
 --- a/src/mm-sim-qmi.c
 +++ b/src/mm-sim-qmi.c
 @@ -27,6 +27,7 @@
@@ -1459,7 +1459,7 @@ index f06f4808..dc3062d5 100644
  #include "mm-log-object.h"
  #include "mm-sim-qmi.h"
  #include "mm-modem-helpers-qmi.h"
-@@ -53,6 +54,20 @@ static const guint16 adf_file_path[] = { 0x3F00, 0x7FFF };
+@@ -53,6 +54,47 @@ static const guint16 adf_file_path[] = { 0x3F00, 0x7FFF };
  
  /*****************************************************************************/
  
@@ -1477,10 +1477,37 @@ index f06f4808..dc3062d5 100644
 +
 +/*****************************************************************************/
 +
++/* With two active SIMs, the objects in the first modem's SIM slots include the
++ * second one, but its clients act on the first SIM: refuse to write to it */
++static gboolean
++abort_if_other_sim (MMSimQmi *self,
++                    GTask    *task)
++{
++    g_autoptr(MMBaseModem)  modem = NULL;
++    g_autoptr(MmGdbusModemSkeleton) skeleton = NULL;
++    guint                   slot_number = 0;
++
++    g_object_get (self,
++                  MM_BASE_SIM_MODEM,       &modem,
++                  MM_BASE_SIM_SLOT_NUMBER, &slot_number,
++                  NULL);
++    g_object_get (modem,
++                  MM_IFACE_MODEM_DBUS_SKELETON, &skeleton,
++                  NULL);
++    if (!slot_number || !skeleton || slot_number == mm_gdbus_modem_get_primary_sim_slot (MM_GDBUS_MODEM (skeleton)))
++        return FALSE;
++
++    g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_UNSUPPORTED,
++                             "Not the SIM of this modem object, use the modem object of slot %u",
++                             slot_number);
++    g_object_unref (task);
++    return TRUE;
++}
++
  static gboolean
  ensure_qmi_client (GTask       *task,
                     MMSimQmi    *self,
-@@ -143,7 +158,7 @@ uim_get_card_status_ready (QmiClientUim *client,
+@@ -143,7 +185,7 @@ uim_get_card_status_ready (QmiClientUim *client,
      output = qmi_client_uim_get_card_status_finish (client, res, &error);
      if (!output ||
          !qmi_message_uim_get_card_status_output_get_result (output, &error) ||
@@ -1489,7 +1516,7 @@ index f06f4808..dc3062d5 100644
           (g_error_matches (error, MM_MOBILE_EQUIPMENT_ERROR, MM_MOBILE_EQUIPMENT_ERROR_SIM_NOT_INSERTED) ||
            g_error_matches (error, MM_CORE_ERROR, MM_CORE_ERROR_RETRY)))) {
          mm_obj_dbg (self, "sim not yet considered ready... retrying");
-@@ -296,7 +311,9 @@ uim_read (MMSimQmi            *self,
+@@ -296,7 +338,9 @@ uim_read (MMSimQmi            *self,
      aid = g_array_new (FALSE, FALSE, sizeof (guint8)); /* empty AID */
      qmi_message_uim_read_transparent_input_set_session (
          input,
@@ -1500,7 +1527,16 @@ index f06f4808..dc3062d5 100644
          aid,
          NULL);
      g_array_unref (aid);
-@@ -1187,7 +1204,9 @@ uim_verify_pin (MMSimQmi *self,
+@@ -1036,6 +1080,8 @@ set_preferred_networks (MMBaseSim *self,
+     SetPreferredNetworksContext            *ctx;
+ 
+     task = g_task_new (self, NULL, callback, user_data);
++    if (abort_if_other_sim (MM_SIM_QMI (self), task))
++        return;
+     if (!ensure_qmi_client (task,
+                             MM_SIM_QMI (self),
+                             QMI_SERVICE_NAS, &client))
+@@ -1187,7 +1233,9 @@ uim_verify_pin (MMSimQmi *self,
      aid = g_array_new (FALSE, FALSE, sizeof (guint8)); /* empty AID */
      qmi_message_uim_verify_pin_input_set_session (
          input,
@@ -1511,7 +1547,16 @@ index f06f4808..dc3062d5 100644
          aid,
          NULL);
      g_array_unref (aid);
-@@ -1349,7 +1368,9 @@ uim_unblock_pin (MMSimQmi *self,
+@@ -1266,6 +1314,8 @@ send_pin (MMBaseSim           *_self,
+ 
+     self = MM_SIM_QMI (_self);
+     task = g_task_new (self, NULL, callback, user_data);
++    if (abort_if_other_sim (self, task))
++        return;
+ 
+     g_task_set_task_data (task, g_strdup (pin), g_free);
+ 
+@@ -1349,7 +1399,9 @@ uim_unblock_pin (MMSimQmi *self,
      aid = g_array_new (FALSE, FALSE, sizeof (guint8)); /* empty AID */
      qmi_message_uim_unblock_pin_input_set_session (
          input,
@@ -1522,7 +1567,16 @@ index f06f4808..dc3062d5 100644
          aid,
          NULL);
      g_array_unref (aid);
-@@ -1519,7 +1540,9 @@ uim_change_pin (MMSimQmi *self,
+@@ -1433,6 +1485,8 @@ send_puk (MMBaseSim           *_self,
+ 
+     self = MM_SIM_QMI (_self);
+     task = g_task_new (self, NULL, callback, user_data);
++    if (abort_if_other_sim (self, task))
++        return;
+ 
+     ctx = g_slice_new (UnblockPinContext);
+     ctx->puk = g_strdup (puk);
+@@ -1519,7 +1573,9 @@ uim_change_pin (MMSimQmi *self,
      aid = g_array_new (FALSE, FALSE, sizeof (guint8)); /* empty AID */
      qmi_message_uim_change_pin_input_set_session (
          input,
@@ -1533,7 +1587,16 @@ index f06f4808..dc3062d5 100644
          aid,
          NULL);
      g_array_unref (aid);
-@@ -1688,7 +1711,9 @@ uim_enable_pin (MMSimQmi *self,
+@@ -1603,6 +1659,8 @@ change_pin (MMBaseSim           *_self,
+ 
+     self = MM_SIM_QMI (_self);
+     task = g_task_new (self, NULL, callback, user_data);
++    if (abort_if_other_sim (self, task))
++        return;
+ 
+     ctx = g_slice_new (ChangePinContext);
+     ctx->old_pin = g_strdup (old_pin);
+@@ -1688,7 +1746,9 @@ uim_enable_pin (MMSimQmi *self,
      aid = g_array_new (FALSE, FALSE, sizeof (guint8)); /* empty AID */
      qmi_message_uim_set_pin_protection_input_set_session (
          input,
@@ -1544,3 +1607,12 @@ index f06f4808..dc3062d5 100644
          aid,
          NULL);
      g_array_unref (aid);
+@@ -1772,6 +1832,8 @@ enable_pin (MMBaseSim           *_self,
+ 
+     self = MM_SIM_QMI (_self);
+     task = g_task_new (self, NULL, callback, user_data);
++    if (abort_if_other_sim (self, task))
++        return;
+ 
+     ctx = g_slice_new (EnablePinContext);
+     ctx->pin = g_strdup (pin);
