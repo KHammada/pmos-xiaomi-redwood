@@ -60,7 +60,7 @@ def main():
     script.on("message", on_message)
     script.load()
     note("hooked")
-    time.sleep(600)
+    time.sleep(1800)
     session.detach()
 
 

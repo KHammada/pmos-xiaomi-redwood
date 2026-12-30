@@ -118,6 +118,99 @@ path on this Titan generation is roughly 1 MB (550 functions, name-based
 filter), plus `libipebpsstriping.so` (270 KB). The ICP firmware is reused
 as is, and the kernel packet interface is open source.
 
+## Bring-up build (2026-12-30)
+
+Compile-tested only: nothing was booted or loaded on the phone, no sensor has
+been identified and no frame captured. Everything is outside the repository in
+`~/redwood-build/camera-uw/`; `fp-kernel/build` and its sources are not changed.
+
+| File | What |
+|---|---|
+| `dts/sm7325-xiaomi-redwood-camera.dtsi` | PM8008, the two GPIO rails (106, 108), `cci0`/`cci1`, `camss` |
+| `dts/ultrawide.dtsi` | S5K4H7 on `cci1` master 1, CSIPHY 3 |
+| `drv/s5k4h7.c` | linux-perpetua driver adapted to 7.2.9 and to the redwood mode |
+| `drv/gen-tables.py` | Writes the register tables from the phone's `.bin` at build time |
+| `build.sh` | DTB, sensor modules and RAM-test kit `test-kit-cam/` |
+
+Front, macro and main fragments and drivers come from `camera-front/`,
+`camera-macro/` and `camera-main/` ([front.md](front.md), [macro.md](macro.md),
+[main.md](main.md)). When the main lens is included, the kit's `qcom-camss`
+module is replaced by a copy patched for C-PHY. No kernel config change is
+needed: the modules build out of tree against the current build, which already
+has CAMSS, CCI, PM8008, DW9719 and SC7280 camcc.
+
+```sh
+LENSES=ultrawide ~/redwood-build/camera-uw/build.sh   # one lens
+~/redwood-build/camera-uw/build.sh                    # all four
+```
+
+Checked on the host, for both commands: the modules build, the DTB compiles
+without warnings and `make-kit.py` produces `boot.img` and `modules.tar`. Each
+run replaces the previous kit.
+
+Ultrawide, **verified** from stock files: pins, CSIPHY, supplies and voltages
+(device tree), power-up order and delays (`.bin`), and the 84 init and mode
+register writes, which match the runtime trace one for one. **Inferred**: Bayer
+order GRBG (from linux-perpetua), `rotation = <90>` from `sensor-position-roll`,
+400 kHz I2C, and PM8008 LDO behaviour under the mainline driver.
+
+### First capture on the phone (2026-12-30, ultrawide)
+
+RAM boot with `LENSES=ultrawide`: the S5K4H7 probed (`s5k4h7 19-002d`), and raw
+3264x2448 `SGRBG10` frames came through CSIPHY3, CSID0 and `vfe0_rdi0`. A frame
+demosaiced on the host shows the scene with plausible colours (red stays red), so
+the GRBG order holds. White balance was grey-world, black level 64; image quality
+is not otherwise assessed. Sensor control ranges: exposure 4 to 2522, analogue
+gain 32 to 512.
+
+That kit's DTB was built on `sm7325-xiaomi-redwood.dts` (Goodix touch), so touch
+did not work. `build.sh` now uses the `-ft` (FocalTech) DTS.
+
+Second boot (`LENSES="ultrawide front macro"`): touch works (`fts_ts`), all three
+sensors probed, libcamera added all three, and the Snapshot app showed a live
+preview, upside down (owner's screenshot; which lens it was is inferred to be the
+front one). Linux `rotation` runs opposite to Android's sensor orientation, so
+the fragments now use back `<270>`, front `<90>`.
+
+Third boot, photos taken by the owner in Snapshot: all three lenses are upright,
+so these rotation values are right. The ultrawide works (in raw test frames it
+was black once, probably covered). Colours are flat and washed out (no tuning),
+and the macro lens is soft and dim at room distance, as expected for fixed focus.
+
+### Test on the phone
+
+This uses `tools/ram-test.sh`, which **erases `dtbo_a`/`dtbo_b`**
+([ram-test.md](../ram-test.md)); it needs the owner's approval, and
+`tools/restore-dtbo.sh` afterwards. Build with `LENSES=ultrawide` first: CAMSS
+creates the capture links only once every sensor in the device tree has probed.
+
+```sh
+KIT=~/redwood-build/camera-uw/test-kit-cam tools/ram-test.sh
+MODULES_TAR=~/redwood-build/camera-uw/test-kit-cam/modules.tar \
+  tools/ram-rootfs.py ~/redwood-build/test-kit/xiaomi-redwood.img
+```
+
+On the phone, as root (`media-ctl` and `v4l2-ctl` come from `v4l-utils`):
+
+```sh
+dmesg | grep -iE 'pm8008|cci|camss|s5k4h7'     # no timeout, no "chip id" error
+media-ctl -d /dev/media0 -p                    # entity "s5k4h7 N-002d"
+S='"s5k4h7 N-002d"'                            # N as printed
+F='fmt:SGRBG10_1X10/3264x2448'
+media-ctl -d /dev/media0 -r
+media-ctl -d /dev/media0 -l '"msm_csiphy3":1->"msm_csid0":0[1],"msm_csid0":1->"msm_vfe0_rdi0":0[1]'
+media-ctl -d /dev/media0 -V "$S:0 [$F], \"msm_csiphy3\":0 [$F], \"msm_csid0\":0 [$F], \"msm_vfe0_rdi0\":0 [$F]"
+v4l2-ctl -d "$(media-ctl -d /dev/media0 -e msm_vfe0_video0)" \
+  --set-fmt-video=width=3264,height=2448,pixelformat=pgAA \
+  --stream-mmap --stream-count=30 --stream-to=/tmp/uw.raw
+```
+
+Expected: 30 frames at about 30 fps. Then change `exposure` and
+`analogue_gain` on the sensor subdevice
+(`v4l2-ctl -d "$(media-ctl -e "s5k4h7 N-002d")" -c exposure=2000,analogue_gain=256`)
+and check that brightness follows. If the chip ID read fails, check the rails in
+`/sys/kernel/debug/regulator/regulator_summary` and the PM8008 probe first.
+
 ## Plan
 
 1. Device tree: PM8008, two fixed regulators, `cci0`/`cci1`, `camss`.
@@ -128,6 +221,26 @@ as is, and the kernel packet interface is open source.
 
 Testing needs a mainline boot on the phone, which is not set up yet and is
 subject to the partition rules in `AGENTS.md`.
+
+## Runtime capture on PixelOS (2026-12-30)
+
+`tools/camera-trace.sh SECONDS` (run as root on the phone, camera app driven by
+hand) records the driver's CCI writes and power sequence, then restores the
+debug parameters. `tools/camera-decode.py LOG [REG ...]` turns the raw CCI words
+into register writes. A dry run on the main lens lost no events and showed the
+power-up steps with voltages, frame length (`0x0340`), exposure (`0x0202`), gain
+(`0x0204`) and focus motor positions (sid `0x0c`, register `0x03`). EEPROM reads
+were not checked. The logs contain vendor tables: keep them outside the repo.
+
+The 150 s session by hand (`~/Documents/redwood-backup/camera/runtime-2026-12-30/`,
+no lost events) powered up only the **front** and **main** sensors. The
+ultrawide (MCLK gpio67) and macro (gpio66) were not opened in that session.
+
+A second session driven over `adb` (0.6x, then Macro in the top panel, then the
+front camera; `trace-uw-macro-front.log`, no lost events) saw I2C writes to
+ultrawide (`0x2d`), macro (`0x3c`), front and the focus motor. So all four
+sensors have runtime captures. `camera-decode.py` assumes 16-bit register
+addresses except on the focus motor; this is unchecked for the macro sensor.
 
 ## Reproducing
 

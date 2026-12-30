@@ -128,7 +128,77 @@ word 12 `1064`, then `event=0x4` (finger up). `1064` is
 trusted app captured an image and tried to match it; no finger is enrolled on
 this system. The `ioctl` 5/6 SPI clock calls were not needed.
 
-Next: trace an enrollment on Android, then send the same sequence from Linux.
+## Enrollment sequence on Android (2026-12-30)
+
+Seen in a `fp-trace.py` run. Names with a size are from the table in
+[`reverse-engineering.md`](reverse-engineering.md); the others are inferred.
+
+1. `1006` `PRE_ENROLL`, `1010` `AUTHENTICATE`, `1009` (likely cancel), `1101`,
+   `1007` `ENROLL`.
+2. Then only `1016` IRQ calls with `op=0`: per touch `FINGER_DOWN` (`0x2`),
+   `IMAGE` (`0x80`), `FINGER_UP` (`0x4`); `0x4000` appears twice.
+3. On the last image offset 8 turns from `0` to `9`, then `1012` (likely save),
+   `1015` `ENUMERATE`, `1011` (likely get authenticator id) and `1010` again.
+
+Deleting that finger sent `1009`, `1101`, `1013` (192 bytes, likely remove) and
+`1010`.
+
+Next: send this sequence from Linux. The enroll token needs only the
+`PRE_ENROLL` challenge: the trusted app accepted a zeroed HMAC in a live test
+(see [`reverse-engineering.md`](reverse-engineering.md)).
+
+## Enrollment and matching work on Linux (2026-12-30)
+
+`tools/gf-probe.py --enroll`, then `--touch`, on the RAM-booted system with
+`gfred` loaded through `qsee-supplicant` and `qsee-app-loader`. Each ran as a
+systemd unit with its log in `/tmp`, so it survives a USB drop.
+
+- `ENROLL` (1007) returned status 0 with a token the script builds itself
+  (challenge from `PRE_ENROLL`, zero HMAC). `gfred` does not check the HMAC.
+- 24 touches took the counter at 326856 to 0, then `SAVE` (1012) and
+  `ENUMERATE` (1015) listed finger `0xf843db63`. The template is in
+  `qsee-supplicant`'s state directory in RAM. Android's templates and RPMB
+  were not touched.
+- `AUTHENTICATE` (1010), 6 touches: the enrolled finger matched once
+  (`r12=0`, finger id returned), and a second finger was rejected all 3 times
+  (`r12=1064`, `GF_ERROR_MATCH_FAIL_AND_RETRY`). Two of the three touches with
+  the enrolled finger also returned 1064, one of them a second before the
+  match. The owner thinks the enrollment touches did not cover the finger well.
+- Second try, after a re-enrollment with the finger moved between touches
+  (finger `0x0d1b6270`): 10 touches with it, then 5 with another finger, gave
+  17 match verdicts. 4 were matches, all among the first 10, and the other 13
+  were 1064. No other finger matched. Two touches gave two verdicts, so the
+  split per touch is not exact: the enrolled finger matched in about 4 of 10.
+- The Android unlock trace (`fp-trace/1230-0852`) shows what the HAL does after
+  1064: it sends the same 1016 reply back at once, with the step at 327580 set
+  to 2 and the word at 327588 zeroed, and gets either a match or 1006
+  (`GF_ERROR_NOT_MATCH`). `gf-probe.py` now does the same.
+- Third try, with that retry and the same enrollment: 15 touches, each with one
+  final verdict. The enrolled finger matched 7 of 10, and the other finger
+  0 of 5. Every rejection was 1064 followed by 1006. No false accept was seen,
+  but the sample is small.
+- The retry rescued none of those touches: 0 of 8 retries matched, and all 7
+  matches came on the first image. The rise from about 4 to 7 of 10 is finger
+  placement or sample noise. The retry stays because it is what the HAL does
+  (1 of its 5 retries in the trace matched) and it gives one final verdict per
+  touch.
+- After a match the HAL also sends 1086 and 1079. Per the reference
+  (`goodix-fp-spi-linux/docs/02-ta-protocol.md`), 1086 is
+  `AUTHENTICATE_FINISH`, which runs the TA's feature study, and 1079 is
+  `DUMP_TEMPLATE`, a diagnostic command (class 4). On redwood the HAL sent the
+  same 120-byte 1086 after all four traced matches: 2 at +100, 0x80 at +104,
+  group 0 at +108, the matched finger id at +112. `gf-probe.py` now sends it
+  after each match.
+- Fourth try, with `AUTHENTICATE_FINISH` and the same enrollment: 20 touches
+  with the enrolled finger matched 18 (9 of the first 10, 9 of the last 10),
+  and 5 touches with another finger matched 0. All 18 `AUTHENTICATE_FINISH`
+  returned status 0. Touches 1-10 and 11-20 match equally, so this run shows no
+  template learning, and the rise from 7 of 10 may again be finger placement.
+- Command 1101 returned status 1070, `GF_ERROR_UNKNOWN_CMD` in the same
+  `gf_strerror` table (`err_table`, 121 entries, at `0x39c588`). `gf-probe.py`
+  sends every command in class 1, and the reference says a command sent in the
+  wrong class returns this error, so 1101 may belong to another class. The
+  trace does not record the class. Enrollment worked regardless.
 
 ## Next steps
 
@@ -138,7 +208,13 @@ Next: trace an enrollment on Android, then send the same sequence from Linux.
 3. Check `/dev/goodix_fp` and `/dev/tee*`; load `gfred` and `keymaster64` with
    `qsee-supplicant`.
 4. Adapt `libfprint` to the `gfred` message sizes and the `milan_an` capture
-   mode (see [`reverse-engineering.md`](reverse-engineering.md)).
+   mode (see [`reverse-engineering.md`](reverse-engineering.md)). The command
+   sequence for enroll, match and the IRQ loop is the one in `gf-probe.py`.
+5. Compare the match rate with the same finger and number of touches on
+   PixelOS (there is no Android baseline yet) before using it to unlock the
+   screen.
+6. `gfred` accepts an enrollment token with a zero HMAC, so on Linux any root
+   process can enroll a finger. Weigh this before the lock screen relies on it.
 
 Risk for step 3: per the reference documentation, a wrong address patch in an
 invoke makes TrustZone reset the phone.

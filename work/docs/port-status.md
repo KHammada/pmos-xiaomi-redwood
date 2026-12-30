@@ -10,6 +10,7 @@ fingerprint has its own detailed workup in [`fingerprint/`](fingerprint/).
 | Function | State | Detail |
 |---|---|---|
 | Display, touch, Wi-Fi, Bluetooth | Work | [`ram-test.md`](ram-test.md) |
+| Screen rotation | Works (seen by the owner) | |
 | Internal speaker | Works only after a manual UCM fix, not in the build; weak | [`ram-test.md`](ram-test.md), [`audio/`](audio/) |
 | Mobile data, SIM 1 | Works with a connection profile added by hand | [`ram-test.md`](ram-test.md) |
 | SMS | Received on both SIMs; sent from SIM 1. Sending from SIM 2 untested | [`dual-sim.md`](dual-sim.md) |
@@ -101,6 +102,17 @@ avoids the wait and does not explain it: a LOC request made with `qmicli`
 (operation mode) does get its indication. Next: find what Android's RIL and
 location HAL send around the same requests (event registration, client setup),
 then restore them if they can work.
+
+Seen on PixelOS (`tools/qmi-trace.py`, GNSS HAL, location toggled): it sends
+`SET_SERVER` (`0x42`, SUPL) and gets the indication. Its LOC client, named
+`MHAL`, also sends `REG_EVENTS` (`0x21`, event mask `0x6060a248`). The server
+and orbit-source "get" requests never appeared. Untested guess: on Linux the
+indication needs the client to register events first. PDC was not traced:
+attaching Frida kills `qcrilNrd` (it restarts).
+
+Static analysis of ModemManager, the open GPS HAL and the vendor libraries:
+[`modem-indications.md`](modem-indications.md). The cause is still unknown; it
+lists the Linux tests that decide it.
 
 ## Current blockers / open questions
 
