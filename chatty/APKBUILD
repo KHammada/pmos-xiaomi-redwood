@@ -37,6 +37,7 @@ makedepends="
 	modemmanager-dev
 	olm-dev
 	pidgin-dev
+	purple-xmpp
 	"
 checkdepends="appstream-glib desktop-file-utils"
 subpackages="$pkgname-lang $pkgname-bash-completion $pkgname-dbg $pkgname-systemd"
