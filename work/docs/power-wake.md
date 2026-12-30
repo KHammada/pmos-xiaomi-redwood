@@ -1,6 +1,7 @@
 # Power-button wake from suspend
 
-Static analysis, 2026-12-30. Nothing here has been tested on a Linux boot.
+Static analysis, 2026-12-30, then a first test on a RAM boot the same day
+(see [First test](#first-test-2026-12-30)).
 **Seen** means read in a file or on the live Android system. **Inferred** means
 deduced from that.
 
@@ -168,6 +169,49 @@ change, not the power-key fix.
 +			wakeup-source;
  		};
 ```
+
+## First test (2026-12-30)
+
+RAM boot, device package r20, `/var/tmp/wake-test.sh` from [Test](#test) run as
+a systemd unit (a plain `nohup` child died with the SSH session and never
+suspended). SSH over Wi-Fi.
+
+- Awake, the key works: `pmic_pwrkey` (IRQ 116) rose from 29 to 31 for one
+  press, and its `power/wakeup` is `enabled`. `mem_sleep` defaults to `deep`.
+- `deep`, USB cable plugged in: the phone slept 13 s by the wall clock
+  (`slept=13s`, all non-boot CPUs down) and woke on its own, before the planned
+  press. `pm_wakeup_irq` was empty. The kernel timestamps do not advance in
+  deep sleep, so they show under 1 s for both runs. The wake source is unknown.
+- `deep`, cable unplugged: woke with `wakeirq=116` (`pmic_pwrkey`) and the screen
+  came on normally. The panel was already off when it suspended, so this was
+  the `blank` case, and it slept 3 s, earlier than the planned press.
+- So the power button does wake the phone from deep suspend.
+
+Runs with no button press, the RTC alarm 120 s ahead:
+
+| Mode | Slept | Woken by |
+|---|---|---|
+| `deep` | 36 s | unknown; only `qcom-battmgr-usb` rose in `wakeup_sources` |
+| `deep` | 83 s | unknown; no wakeup source rose |
+| `deep`, `pm_debug_messages` on | 31 s | unknown; no "Triggering wakeup" line |
+| `s2idle`, `pm_debug_messages` on | 121 s | IRQ 115, `pm8xxx_rtc_alarm` |
+
+- With the 13 s run above, all four `deep` runs without a button wake ended
+  early, and Linux saw no wakeup IRQ. Inferred: the firmware ends PSCI system
+  suspend on remote-processor or other activity (`glink-smem`, `ipcc`,
+  `aoss-qmp` fired across the sleep), and Linux resumes fully. In `s2idle`, the
+  kernel only resumes for an armed wakeup source.
+- The USB cable state was not logged and was not confirmed by the owner for
+  these runs, so the earlier cable-in and cable-out labels are unconfirmed.
+  The finding is about the mode, not the cable.
+- `s2idle` and the power key: suspended directly, it woke on IRQ 116
+  (`pmic_pwrkey`). Through `systemctl suspend` with the drop-in below and the
+  screen lit, the first press lit the screen and the second turned it off.
+- Fix shipped in `device-xiaomi-redwood` r21: `MemorySleepMode=s2idle` in
+  `/usr/lib/systemd/sleep.conf.d/10-redwood.conf`.
+- Not done yet: battery drain in `s2idle` against `deep`, and a long idle
+  suspend from Phosh itself. Future runs should log
+  `/sys/class/power_supply/*usb*/online`.
 
 ## Test
 

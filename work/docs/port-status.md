@@ -15,9 +15,10 @@ fingerprint has its own detailed workup in [`fingerprint/`](fingerprint/).
 | Mobile data, SIM 1 | Works with a connection profile added by hand | [`ram-test.md`](ram-test.md) |
 | SMS | Received on both SIMs; sent from SIM 1. Sending from SIM 2 untested | [`dual-sim.md`](dual-sim.md) |
 | Calls | SIM 2 rang once; answering and audio untested. Uplink fix in the kernel package | [`dual-sim.md`](dual-sim.md), [`audio/`](audio/) |
-| Fingerprint | Finger events and image capture work (driver and TEE in the kernel package since `r101`); no enrollment, no unlock | [`fingerprint/linux-port.md`](fingerprint/linux-port.md) |
-| Power-button wake | Analyzed, not tested | [`power-wake.md`](power-wake.md) |
-| Cameras, NFC, USB-C video | Not started on Linux | [`camera/`](camera/) |
+| Fingerprint | Enrollment and matching work with `tools/gf-probe.py` (18 of 20 touches matched, 0 of 5 from another finger); libfprint adaptation in progress, no unlock yet | [`fingerprint/linux-port.md`](fingerprint/linux-port.md) |
+| Power-button wake | Works. `deep` suspend woke on its own within 13-83 s; `s2idle` sleeps until the power key or RTC. s2idle is the default from device r21. Battery drain not measured | [`power-wake.md`](power-wake.md) |
+| Cameras | Front, ultrawide and macro work in the camera app (rotation fixed, colours flat); main lens probes but does not stream | [`camera/`](camera/) |
+| NFC, USB-C video | Not started on Linux | |
 
 ## Working on the reference port
 
