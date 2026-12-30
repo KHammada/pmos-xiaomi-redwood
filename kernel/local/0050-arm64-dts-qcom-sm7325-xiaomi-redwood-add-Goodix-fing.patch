@@ -1,0 +1,125 @@
+From 3b95410b81323382c7860e14814e4f0f6b7888c0 Mon Sep 17 00:00:00 2001
+From: Karam <335943971+KHammada@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 00:24:38 +0300
+Subject: [PATCH 50/50] arm64: dts: qcom: sm7325-xiaomi-redwood: add Goodix
+ fingerprint sensor
+
+---
+ .../bindings/input/goodix-fingerprint.yaml    |  4 +++-
+ .../boot/dts/qcom/sm7325-xiaomi-redwood.dts   | 22 +++++++++++++++++++
+ drivers/input/misc/goodix_fp_spi.c            | 16 +++++++-------
+ 3 files changed, 33 insertions(+), 9 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/input/goodix-fingerprint.yaml b/Documentation/devicetree/bindings/input/goodix-fingerprint.yaml
+index 09e82a22d..4c0030cc9 100644
+--- a/Documentation/devicetree/bindings/input/goodix-fingerprint.yaml
++++ b/Documentation/devicetree/bindings/input/goodix-fingerprint.yaml
+@@ -23,7 +23,9 @@ description: >
+ 
+ properties:
+   compatible:
+-    const: goodix,gf3626
++    enum:
++      - goodix,gf3626
++      - goodix,gf3956
+ 
+   interrupts:
+     maxItems: 1
+diff --git a/arch/arm64/boot/dts/qcom/sm7325-xiaomi-redwood.dts b/arch/arm64/boot/dts/qcom/sm7325-xiaomi-redwood.dts
+index 6511bbe9a..5b852a62c 100644
+--- a/arch/arm64/boot/dts/qcom/sm7325-xiaomi-redwood.dts
++++ b/arch/arm64/boot/dts/qcom/sm7325-xiaomi-redwood.dts
+@@ -48,6 +48,21 @@ aliases {
+ 		serial1 = &uart7;
+ 	};
+ 
++	fingerprint {
++		compatible = "goodix,gf3956";
++
++		interrupt-parent = <&tlmm>;
++		interrupts = <34 IRQ_TYPE_EDGE_RISING>;
++
++		reset-gpios = <&tlmm 43 GPIO_ACTIVE_LOW>;
++		vdd-supply = <&vreg_l3c_3p0>;
++
++		firmware-name = "gfred";
++
++		pinctrl-names = "default";
++		pinctrl-0 = <&fp_int_default>;
++	};
++
+ 	/*
+ 	 * WCD938x audio codec (vendor: wcd938x-codec, split RX/TX SoundWire
+ 	 * slaves). Supplies from the vendor overlay: rxtx/vddpx L18B, buck
+@@ -1147,6 +1162,13 @@ &tlmm {
+ 	/* TODO: verify on redwood; copied from taoyao */
+ 	gpio-reserved-ranges = <32 2>, <48 4>, <56 4>;
+ 
++	fp_int_default: fp-int-default-state {
++		pins = "gpio34";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-down;
++	};
++
+ 	/* Bluetooth (WCN6750) UART sleep states; vendor bt_wcn6750 uses the
+ 	 * same GPIOs as taoyao: BT_EN 85, SW_CTRL 86 */
+ 	bt_uart_sleep_cts: bt-uart-sleep-cts-state {
+diff --git a/drivers/input/misc/goodix_fp_spi.c b/drivers/input/misc/goodix_fp_spi.c
+index 4c25396c8..bffbaf228 100644
+--- a/drivers/input/misc/goodix_fp_spi.c
++++ b/drivers/input/misc/goodix_fp_spi.c
+@@ -314,8 +314,8 @@ static void gf_kernel_key_input(struct gf_dev *gf_dev, struct gf_key *gf_key)
+ 		break;
+ 	}
+ 
+-	dev_dbg(gf_dev->dev, "key event[%u], key = %d, value = %u\n",
+-		key_input, gf_key->key, gf_key->value);
++	dev_dbg(gf_dev->dev, "key event[%u], key = %d, value = %u\n", key_input,
++		gf_key->key, gf_key->value);
+ 
+ 	if ((gf_key->key == GF_KEY_POWER || gf_key->key == GF_KEY_CAMERA) &&
+ 	    gf_key->value == 1) {
+@@ -348,8 +348,8 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 	if (_IOC_TYPE(cmd) != GF_IOC_MAGIC)
+ 		return -ENODEV;
+ 
+-	if (!gf_dev->device_available &&
+-	    cmd != GF_IOC_ENABLE_POWER && cmd != GF_IOC_DISABLE_POWER) {
++	if (!gf_dev->device_available && cmd != GF_IOC_ENABLE_POWER &&
++	    cmd != GF_IOC_DISABLE_POWER) {
+ 		dev_dbg(gf_dev->dev,
+ 			"cmd %d, but sensor is powered off currently\n",
+ 			_IOC_NR(cmd));
+@@ -480,8 +480,8 @@ static int gf_open(struct inode *inode, struct file *filp)
+ 	gpiod_set_value_cansleep(gf_dev->reset_gpiod, 1);
+ 
+ 	rc = request_threaded_irq(gf_dev->irq, NULL, gf_irq,
+-				  IRQF_TRIGGER_RISING | IRQF_ONESHOT,
+-				  "gf", gf_dev);
++				  IRQF_TRIGGER_RISING | IRQF_ONESHOT, "gf",
++				  gf_dev);
+ 	if (rc) {
+ 		dev_err(gf_dev->dev, "failed to request IRQ %d: %d\n",
+ 			gf_dev->irq, rc);
+@@ -585,8 +585,7 @@ static int gf_probe(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(maps); i++)
+-		input_set_capability(gf_dev->input, maps[i].type,
+-				     maps[i].code);
++		input_set_capability(gf_dev->input, maps[i].type, maps[i].code);
+ 	gf_dev->input->name = GF_INPUT_NAME;
+ 
+ 	rc = input_register_device(gf_dev->input);
+@@ -644,6 +643,7 @@ ATTRIBUTE_GROUPS(gf);
+ 
+ static const struct of_device_id gf_of_match[] = {
+ 	{ .compatible = "goodix,gf3626" },
++	{ .compatible = "goodix,gf3956" },
+ 	{}
+ };
+ MODULE_DEVICE_TABLE(of, gf_of_match);
+-- 
+2.98.0
+
