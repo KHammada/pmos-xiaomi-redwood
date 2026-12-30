@@ -38,6 +38,11 @@ open(p, "w").write(s)
 PY
 echo "Patched $K/APKBUILD; now run: pmbootstrap checksum linux-postmarketos-qcom-sc7280"
 
+# The device package: dual-SIM service, speaker level, no kernel flashing.
+D="$(pmbootstrap config aports)/device/testing/device-xiaomi-redwood"
+mkdir -p "$D"
+cp "$here"/../device-xiaomi-redwood/* "$D/"
+
 # ModemManager with the dual-SIM fixes; its pkgrel outranks Alpine's build.
 M="$(pmbootstrap config aports)/temp/modemmanager"
 mkdir -p "$M"
