@@ -3,7 +3,7 @@
 pkgname=device-xiaomi-redwood
 pkgdesc="Xiaomi POCO X5 Pro 5G / Redmi Note 12 Pro Speed"
 pkgver=1
-pkgrel=18
+pkgrel=19
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -49,6 +49,7 @@ source="
 	70-redwood-lirc.rules
 	redwood-dual-sim.sh
 	redwood-dual-sim.service
+	60-redwood-second-sim.conf
 "
 
 build() {
@@ -102,6 +103,10 @@ package() {
 	ln -s ../redwood-dual-sim.service \
 		"$pkgdir"/usr/lib/systemd/system/multi-user.target.wants/redwood-dual-sim.service
 
+	# NetworkManager leaves the second modem object alone (see file)
+	install -Dm644 "$srcdir"/60-redwood-second-sim.conf \
+		-t "$pkgdir"/usr/lib/NetworkManager/conf.d
+
 	# Suspend: the Bluetooth UART wake IRQ aborts every suspend attempt
 	install -Dm644 "$srcdir"/72-redwood-bt-nowake.rules \
 		-t "$pkgdir"/usr/lib/udev/rules.d
@@ -150,4 +155,5 @@ b12e6e9bdec6b750cde615a730ffdc632253a348d728d2fa1e6e8d87bb9db60487f1d9bd28d35141
 7080344c5c40f7f8ef244c8470a7aac7d1d1ed4f81dc9d0d734b299fc33b08570bc86ff1700c8f315590893e99a2a57d1255387ce741f0d4099187f1c28b2e76  70-redwood-lirc.rules
 99fe697b656c8072c1f54d83ef189ed6bdc200fc002c584cff893a3fd6b427f4b1a85ef50af99506c2579adfbd418cfdfdc29081ebb8ebbb5a6fdc5d8652fefd  redwood-dual-sim.sh
 e4972b388fa009fb5de93c513b2f74d6e28d6babf4b58de504df0036fd085dad2acb8661722333005a143f0663fa63806e6e35d00c39feb3619c0be684dca59f  redwood-dual-sim.service
+d83b8129f61807e7757dffab4652114ee40a2e64d04213b5f1a9dddbe33a50023a3faf6d6aa16523ae8333ca4538731c7d9a2db0ecf637443dc2aca367cf6682  60-redwood-second-sim.conf
 "

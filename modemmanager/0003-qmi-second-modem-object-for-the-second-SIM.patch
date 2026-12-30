@@ -8,21 +8,22 @@ stay with the first object.
 Needs WMS, Voice and NAS Bind Subscription in libqmi.
 ---
 
- src/meson.build                        |   1 +
- src/mm-base-manager.c                  |  13 +
- src/mm-base-modem.c                    |  23 +-
- src/mm-broadband-modem-qmi-secondary.c | 505 +++++++++++++++++++++++++++++++++
- src/mm-broadband-modem-qmi-secondary.h |  51 ++++
- src/mm-broadband-modem-qmi.c           |  26 +-
- src/mm-broadband-modem.c               |  14 +-
- src/mm-device.c                        | 230 +++++++++++++--
- src/mm-device.h                        |   2 +
- src/mm-modem-helpers-qmi.c             |  12 +-
- src/mm-modem-helpers-qmi.h             |   1 +
- src/mm-port-qmi.c                      | 190 ++++++++++++-
- src/mm-port-qmi.h                      |  13 +
- src/mm-sim-qmi.c                       |  74 ++++-
- 14 files changed, 1109 insertions(+), 46 deletions(-)
+ src/meson.build                                    |   1 +
+ src/mm-base-manager.c                              |  13 +
+ src/mm-base-modem.c                                |  23 +-
+ src/mm-broadband-modem-qmi-secondary.c             | 515 +++++++++++++++++++++
+ src/mm-broadband-modem-qmi-secondary.h             |  51 ++
+ src/mm-broadband-modem-qmi.c                       |  26 +-
+ src/mm-broadband-modem.c                           |  14 +-
+ src/mm-device.c                                    | 230 ++++++++-
+ src/mm-device.h                                    |   2 +
+ src/mm-modem-helpers-qmi.c                         |  12 +-
+ src/mm-modem-helpers-qmi.h                         |   1 +
+ src/mm-port-qmi.c                                  | 190 +++++++-
+ src/mm-port-qmi.h                                  |  13 +
+ src/mm-sim-qmi.c                                   |  74 ++-
+ .../qcom-soc/mm-broadband-modem-qmi-qcom-soc.c     |  28 +-
+ 15 files changed, 1146 insertions(+), 47 deletions(-)
 
 diff --git a/src/meson.build b/src/meson.build
 index 78d8794d..1e671c2f 100644
@@ -126,10 +127,10 @@ index 2ff45d4d..8faca12b 100644
          self->priv->qmi = g_steal_pointer (&qmi);
 diff --git a/src/mm-broadband-modem-qmi-secondary.c b/src/mm-broadband-modem-qmi-secondary.c
 new file mode 100644
-index 00000000..05e57e13
+index 00000000..cc43529e
 --- /dev/null
 +++ b/src/mm-broadband-modem-qmi-secondary.c
-@@ -0,0 +1,505 @@
+@@ -0,0 +1,515 @@
 +/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 +/*
 + * This program is free software; you can redistribute it and/or modify
@@ -290,12 +291,22 @@ index 00000000..05e57e13
 +            gpointer             user_data)
 +{
 +    g_autoptr(MmGdbusModemSkeleton) skeleton = NULL;
++    g_autofree gchar               *port = NULL;
++    MMModemPortInfo                 info = { 0 };
 +
 +    /* Lets clients tell which SIM this object is */
 +    g_object_get (self,
 +                  MM_IFACE_MODEM_DBUS_SKELETON, &skeleton,
 +                  NULL);
 +    mm_gdbus_modem_set_primary_sim_slot (MM_GDBUS_MODEM (skeleton), 2);
++    /* NetworkManager identifies a modem by its primary port name, and drops
++     * other devices named like any of its ports: publish no name of the first
++     * modem's */
++    port = g_strdup_printf ("%s-sim2", mm_gdbus_modem_get_primary_port (MM_GDBUS_MODEM (skeleton)));
++    mm_gdbus_modem_set_primary_port (MM_GDBUS_MODEM (skeleton), port);
++    info.name = port;
++    info.type = MM_MODEM_PORT_TYPE_QMI;
++    mm_gdbus_modem_set_ports (MM_GDBUS_MODEM (skeleton), mm_common_ports_array_to_variant (&info, 1));
 +
 +    iface_modem_parent->create_sim (self, callback, user_data);
 +}
@@ -1616,3 +1627,44 @@ index f06f4808..6413c52c 100644
  
      ctx = g_slice_new (EnablePinContext);
      ctx->pin = g_strdup (pin);
+diff --git a/src/plugins/qcom-soc/mm-broadband-modem-qmi-qcom-soc.c b/src/plugins/qcom-soc/mm-broadband-modem-qmi-qcom-soc.c
+index fa19bd4d..75a41e28 100644
+--- a/src/plugins/qcom-soc/mm-broadband-modem-qmi-qcom-soc.c
++++ b/src/plugins/qcom-soc/mm-broadband-modem-qmi-qcom-soc.c
+@@ -24,9 +24,35 @@
+ #include "ModemManager.h"
+ #include "mm-log.h"
+ #include "mm-iface-modem.h"
++#include "mm-iface-modem-location.h"
+ #include "mm-broadband-modem-qmi-qcom-soc.h"
+ 
+-G_DEFINE_TYPE (MMBroadbandModemQmiQcomSoc, mm_broadband_modem_qmi_qcom_soc, MM_TYPE_BROADBAND_MODEM_QMI)
++static void iface_modem_init          (MMIfaceModemInterface         *iface);
++static void iface_modem_location_init (MMIfaceModemLocationInterface *iface);
++
++G_DEFINE_TYPE_EXTENDED (MMBroadbandModemQmiQcomSoc, mm_broadband_modem_qmi_qcom_soc, MM_TYPE_BROADBAND_MODEM_QMI, 0,
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM, iface_modem_init)
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM_LOCATION, iface_modem_location_init))
++
++/*****************************************************************************/
++/* On these modems the indications awaited by the loads below may never arrive,
++ * and the modem only appears after each one has timed out. */
++
++static void
++iface_modem_init (MMIfaceModemInterface *iface)
++{
++    iface->load_carrier_config = NULL;
++    iface->load_carrier_config_finish = NULL;
++}
++
++static void
++iface_modem_location_init (MMIfaceModemLocationInterface *iface)
++{
++    iface->load_supl_server = NULL;
++    iface->load_supl_server_finish = NULL;
++    iface->load_supported_assistance_data = NULL;
++    iface->load_supported_assistance_data_finish = NULL;
++}
+ 
+ /*****************************************************************************/
+ 
