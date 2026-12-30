@@ -1,0 +1,1546 @@
+Subject: [PATCH] qmi: second modem object for the second SIM
+
+On a dual SIM dual standby QMI modem, export a second modem object for the
+SIM in slot 2: registration, SIM, SMS, calls and USSD through clients bound
+to the secondary subscription. Data, radio power, modes, bands and SIM slots
+stay with the first object.
+
+Needs WMS, Voice and NAS Bind Subscription in libqmi.
+---
+
+ src/meson.build                        |   1 +
+ src/mm-base-manager.c                  |  13 +
+ src/mm-base-modem.c                    |  23 +-
+ src/mm-broadband-modem-qmi-secondary.c | 505 +++++++++++++++++++++++++++++++++
+ src/mm-broadband-modem-qmi-secondary.h |  51 ++++
+ src/mm-broadband-modem-qmi.c           |  26 +-
+ src/mm-broadband-modem.c               |  14 +-
+ src/mm-device.c                        | 230 +++++++++++++--
+ src/mm-device.h                        |   2 +
+ src/mm-modem-helpers-qmi.c             |  12 +-
+ src/mm-modem-helpers-qmi.h             |   1 +
+ src/mm-port-qmi.c                      | 190 ++++++++++++-
+ src/mm-port-qmi.h                      |  13 +
+ src/mm-sim-qmi.c                       |  37 ++-
+ 14 files changed, 1072 insertions(+), 46 deletions(-)
+
+diff --git a/src/meson.build b/src/meson.build
+index 78d8794d..1e671c2f 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -470,6 +470,7 @@ if enable_qmi
+   sources += files(
+     'mm-bearer-qmi.c',
+     'mm-broadband-modem-qmi.c',
++    'mm-broadband-modem-qmi-secondary.c',
+     'mm-call-qmi.c',
+     'mm-shared-qmi.c',
+     'mm-sim-qmi.c',
+diff --git a/src/mm-base-manager.c b/src/mm-base-manager.c
+index 976033e5..f3fe7594 100644
+--- a/src/mm-base-manager.c
++++ b/src/mm-base-manager.c
+@@ -1061,6 +1061,11 @@ device_cleanup_step (GTask *task)
+                                  MM_OPERATION_LOCK_REQUIRED,
+                                  (GAsyncReadyCallback)cleanup_terse_ready,
+                                  task);
++            if (mm_device_peek_secondary_modem (device))
++                mm_base_modem_terse (mm_device_peek_secondary_modem (device),
++                                     MM_OPERATION_LOCK_REQUIRED,
++                                     NULL,
++                                     NULL);
+             return;
+         }
+ #endif
+@@ -1296,6 +1301,14 @@ mm_base_manager_sync (MMBaseManager *self)
+                                 (GAsyncReadyCallback)base_modem_sync_ready,
+                                 NULL);
+         }
++
++        modem = mm_device_peek_secondary_modem (MM_DEVICE (value));
++        if (modem) {
++            mm_base_modem_sync (modem,
++                                MM_OPERATION_LOCK_REQUIRED,
++                                (GAsyncReadyCallback)base_modem_sync_ready,
++                                NULL);
++        }
+     }
+ }
+ 
+diff --git a/src/mm-base-modem.c b/src/mm-base-modem.c
+index 2ff45d4d..8faca12b 100644
+--- a/src/mm-base-modem.c
++++ b/src/mm-base-modem.c
+@@ -1523,6 +1523,7 @@ mm_base_modem_organize_ports (MMBaseModem *self,
+     MMPortSerialAt *data_at_primary = NULL;
+     MMPort *xmmrpc = NULL;
+     GList *l;
++    gboolean data_supported;
+     /* These lists don't keep full references, so they should be
+      * g_list_free()-ed on error exits */
+     g_autoptr(GList) data_at = NULL;
+@@ -1693,9 +1694,13 @@ mm_base_modem_organize_ports (MMBaseModem *self,
+     if (!secondary)
+         secondary = backup_primary ? backup_primary : backup_secondary;
+ 
++    /* A modem object without data support, like the one of the second SIM,
++     * needs no data port */
++    data_supported = self->priv->data_net_supported || self->priv->data_tty_supported;
++
+ #if defined WITH_QMI
+     /* On QMI-based modems, we need to have at least a net port */
+-    if (qmi && !data_net) {
++    if (qmi && data_supported && !data_net) {
+         g_set_error_literal (error,
+                              MM_CORE_ERROR,
+                              MM_CORE_ERROR_FAILED,
+@@ -1798,7 +1803,7 @@ mm_base_modem_organize_ports (MMBaseModem *self,
+ 
+     /* Fail if we haven't added any single data port; this is probably a plugin
+      * misconfiguration */
+-    if (!self->priv->data) {
++    if (data_supported && !self->priv->data) {
+         g_set_error_literal (error, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
+                              "Failed to find a data port in the modem");
+         return FALSE;
+@@ -1806,12 +1811,14 @@ mm_base_modem_organize_ports (MMBaseModem *self,
+ 
+ #if defined WITH_QMI
+     if (qmi) {
+-        /* The first item in the data list must be a net port, because
+-         * QMI modems only expect net ports */
+-        g_assert (MM_IS_PORT_NET (self->priv->data->data));
+-        /* let the MMPortQmi know which net driver is being used, taken
+-         * from the first item in the net port list */
+-        g_list_foreach (qmi, (GFunc)mm_port_qmi_set_net_details, (gpointer) MM_PORT (self->priv->data->data));
++        if (data_supported) {
++            /* The first item in the data list must be a net port, because
++             * QMI modems only expect net ports */
++            g_assert (MM_IS_PORT_NET (self->priv->data->data));
++            /* let the MMPortQmi know which net driver is being used, taken
++             * from the first item in the net port list */
++            g_list_foreach (qmi, (GFunc)mm_port_qmi_set_net_details, (gpointer) MM_PORT (self->priv->data->data));
++        }
+ 
+         g_list_foreach (qmi, (GFunc)g_object_ref, NULL);
+         self->priv->qmi = g_steal_pointer (&qmi);
+diff --git a/src/mm-broadband-modem-qmi-secondary.c b/src/mm-broadband-modem-qmi-secondary.c
+new file mode 100644
+index 00000000..05e57e13
+--- /dev/null
++++ b/src/mm-broadband-modem-qmi-secondary.c
+@@ -0,0 +1,505 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details:
++ */
++
++#include <config.h>
++
++#include <ModemManager.h>
++#define _LIBMM_INSIDE_MM
++#include <libmm-glib.h>
++
++#include "mm-log-object.h"
++#include "mm-iface-modem.h"
++#include "mm-iface-modem-3gpp.h"
++#include "mm-iface-modem-3gpp-profile-manager.h"
++#include "mm-iface-modem-cell-broadcast.h"
++#include "mm-iface-modem-firmware.h"
++#include "mm-iface-modem-location.h"
++#include "mm-iface-modem-messaging.h"
++#include "mm-iface-modem-oma.h"
++#include "mm-iface-modem-sar.h"
++#include "mm-iface-modem-time.h"
++#include "mm-broadband-modem-qmi-secondary.h"
++
++static void iface_modem_init                      (MMIfaceModemInterface                   *iface);
++static void iface_modem_3gpp_init                 (MMIfaceModem3gppInterface               *iface);
++static void iface_modem_3gpp_profile_manager_init (MMIfaceModem3gppProfileManagerInterface *iface);
++static void iface_modem_cell_broadcast_init       (MMIfaceModemCellBroadcastInterface      *iface);
++static void iface_modem_messaging_init            (MMIfaceModemMessagingInterface          *iface);
++static void iface_modem_location_init             (MMIfaceModemLocationInterface           *iface);
++static void iface_modem_time_init                 (MMIfaceModemTimeInterface               *iface);
++static void iface_modem_sar_init                  (MMIfaceModemSarInterface                *iface);
++static void iface_modem_oma_init                  (MMIfaceModemOmaInterface                *iface);
++static void iface_modem_firmware_init             (MMIfaceModemFirmwareInterface           *iface);
++
++static MMIfaceModemInterface *iface_modem_parent;
++
++G_DEFINE_TYPE_EXTENDED (MMBroadbandModemQmiSecondary, mm_broadband_modem_qmi_secondary, MM_TYPE_BROADBAND_MODEM_QMI, 0,
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM, iface_modem_init)
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM_3GPP, iface_modem_3gpp_init)
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM_3GPP_PROFILE_MANAGER, iface_modem_3gpp_profile_manager_init)
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM_CELL_BROADCAST, iface_modem_cell_broadcast_init)
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM_MESSAGING, iface_modem_messaging_init)
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM_LOCATION, iface_modem_location_init)
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM_TIME, iface_modem_time_init)
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM_SAR, iface_modem_sar_init)
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM_OMA, iface_modem_oma_init)
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM_FIRMWARE, iface_modem_firmware_init))
++
++/*****************************************************************************/
++/* Operations the second SIM must not run */
++
++static void
++return_unsupported (gpointer             self,
++                    GAsyncReadyCallback  callback,
++                    gpointer             user_data)
++{
++    g_task_report_new_error (self, callback, user_data, return_unsupported,
++                             MM_CORE_ERROR, MM_CORE_ERROR_UNSUPPORTED,
++                             "Only supported by the modem object of the first SIM");
++}
++
++static void
++power_up (MMIfaceModem        *self,
++          GAsyncReadyCallback  callback,
++          gpointer             user_data)
++{
++    /* Only called when the radio isn't already on */
++    return_unsupported (self, callback, user_data);
++}
++
++static void
++create_bearer (MMIfaceModem        *self,
++               MMBearerProperties  *properties,
++               GAsyncReadyCallback  callback,
++               gpointer             user_data)
++{
++    return_unsupported (self, callback, user_data);
++}
++
++static MMBaseBearer *
++create_bearer_finish (MMIfaceModem  *self,
++                      GAsyncResult  *res,
++                      GError       **error)
++{
++    return g_task_propagate_pointer (G_TASK (res), error);
++}
++
++static void
++register_in_network (MMIfaceModem3gpp    *self,
++                     const gchar         *operator_id,
++                     GCancellable        *cancellable,
++                     GAsyncReadyCallback  callback,
++                     gpointer             user_data)
++{
++    return_unsupported (self, callback, user_data);
++}
++
++static gboolean
++boolean_finish (gpointer       self,
++                GAsyncResult  *res,
++                GError       **error)
++{
++    return g_task_propagate_boolean (G_TASK (res), error);
++}
++
++/* Interfaces that aren't per subscription are not exported */
++static void
++check_support (gpointer             self,
++               GAsyncReadyCallback  callback,
++               gpointer             user_data)
++{
++    GTask *task;
++
++    task = g_task_new (self, NULL, callback, user_data);
++    g_task_return_boolean (task, FALSE);
++    g_object_unref (task);
++}
++
++/*****************************************************************************/
++/* Device identifier */
++
++static void
++load_device_identifier (MMIfaceModem        *self,
++                        GAsyncReadyCallback  callback,
++                        gpointer             user_data)
++{
++    GTask  *task;
++    gchar  *device_identifier;
++    GError *error = NULL;
++
++    task = g_task_new (self, NULL, callback, user_data);
++
++    /* Same hardware as the first object, so add something of our own */
++    device_identifier = mm_broadband_modem_create_device_identifier (MM_BROADBAND_MODEM (self),
++                                                                     "sim2", "", &error);
++    if (!device_identifier)
++        g_task_return_error (task, error);
++    else
++        g_task_return_pointer (task, device_identifier, g_free);
++    g_object_unref (task);
++}
++
++/*****************************************************************************/
++/* Create SIM */
++
++static void
++create_sim (MMIfaceModem        *self,
++            GAsyncReadyCallback  callback,
++            gpointer             user_data)
++{
++    g_autoptr(MmGdbusModemSkeleton) skeleton = NULL;
++
++    /* Lets clients tell which SIM this object is */
++    g_object_get (self,
++                  MM_IFACE_MODEM_DBUS_SKELETON, &skeleton,
++                  NULL);
++    mm_gdbus_modem_set_primary_sim_slot (MM_GDBUS_MODEM (skeleton), 2);
++
++    iface_modem_parent->create_sim (self, callback, user_data);
++}
++
++/*****************************************************************************/
++/* Messaging storages */
++
++static void
++load_supported_storages (MMIfaceModemMessaging *self,
++                         GAsyncReadyCallback    callback,
++                         gpointer               user_data)
++{
++    GTask *task;
++
++    task = g_task_new (self, NULL, callback, user_data);
++    g_task_return_boolean (task, TRUE);
++    g_object_unref (task);
++}
++
++static gboolean
++load_supported_storages_finish (MMIfaceModemMessaging  *self,
++                                GAsyncResult           *res,
++                                GArray                **mem1,
++                                GArray                **mem2,
++                                GArray                **mem3,
++                                GError                **error)
++{
++    MMSmsStorage storage = MM_SMS_STORAGE_SM;
++
++    if (!g_task_propagate_boolean (G_TASK (res), error))
++        return FALSE;
++
++    /* Only the SIM: the modem storage is shared with the first object, which
++     * would list the same messages twice */
++    *mem1 = g_array_sized_new (FALSE, FALSE, sizeof (MMSmsStorage), 1);
++    g_array_append_val (*mem1, storage);
++    *mem2 = g_array_ref (*mem1);
++    *mem3 = g_array_ref (*mem1);
++    return TRUE;
++}
++
++/*****************************************************************************/
++/* Creation */
++
++typedef struct {
++    MMBaseModem *primary;
++} NewContext;
++
++static void
++new_context_free (NewContext *ctx)
++{
++    g_object_unref (ctx->primary);
++    g_slice_free (NewContext, ctx);
++}
++
++MMBaseModem *
++mm_broadband_modem_qmi_secondary_new_finish (GAsyncResult  *res,
++                                             GError       **error)
++{
++    return g_task_propagate_pointer (G_TASK (res), error);
++}
++
++static MMBaseModem *
++create_modem (MMBaseModem  *primary,
++              MMPortQmi    *primary_port,
++              GError      **error)
++{
++    g_autoptr(MMBaseModem)  modem = NULL;
++    g_autoptr(GList)        ports = NULL;
++    MMPortQmi              *port;
++
++    modem = MM_BASE_MODEM (g_object_new (MM_TYPE_BROADBAND_MODEM_QMI_SECONDARY,
++                                         MM_BASE_MODEM_DEVICE,     mm_base_modem_get_device (primary),
++                                         MM_BASE_MODEM_PHYSDEV,    mm_base_modem_get_physdev (primary),
++                                         MM_BASE_MODEM_DRIVERS,    mm_base_modem_get_drivers (primary),
++                                         MM_BASE_MODEM_PLUGIN,     mm_base_modem_get_plugin (primary),
++                                         MM_BASE_MODEM_VENDOR_ID,  mm_base_modem_get_vendor_id (primary),
++                                         MM_BASE_MODEM_PRODUCT_ID, mm_base_modem_get_product_id (primary),
++                                         /* Data stays with the first SIM */
++                                         MM_BASE_MODEM_DATA_NET_SUPPORTED, FALSE,
++                                         MM_BASE_MODEM_DATA_TTY_SUPPORTED, FALSE,
++                                         MM_IFACE_MODEM_SIM_HOT_SWAP_SUPPORTED, FALSE,
++                                         NULL));
++
++    /* A second port object on the same device, with clients of its own */
++    if (!mm_base_modem_grab_port (modem,
++                                  mm_port_peek_kernel_device (MM_PORT (primary_port)),
++                                  MM_PORT_GROUP_USED,
++                                  MM_PORT_TYPE_QMI,
++                                  MM_PORT_SERIAL_AT_FLAG_NONE,
++                                  error) ||
++        !mm_base_modem_organize_ports (modem, error))
++        return NULL;
++
++    port = mm_broadband_modem_qmi_peek_port_qmi (MM_BROADBAND_MODEM_QMI (modem));
++    mm_port_qmi_set_subscription (port, MM_PORT_QMI_SUBSCRIPTION_SECONDARY);
++    mm_port_qmi_set_subscription (primary_port, MM_PORT_QMI_SUBSCRIPTION_PRIMARY);
++
++    return g_steal_pointer (&modem);
++}
++
++static void
++get_card_status_ready (QmiClientUim *client,
++                       GAsyncResult *res,
++                       GTask        *task)
++{
++    g_autoptr(QmiMessageUimGetCardStatusOutput)  output = NULL;
++    NewContext                                  *ctx;
++    MMPortQmi                                   *port;
++    MMBaseModem                                 *modem;
++    GArray                                      *cards = NULL;
++    guint16                                      index_gw_secondary = 0xFFFF;
++    GError                                      *error = NULL;
++
++    ctx = g_task_get_task_data (task);
++
++    output = qmi_client_uim_get_card_status_finish (client, res, &error);
++    if (!output || !qmi_message_uim_get_card_status_output_get_result (output, &error)) {
++        g_task_return_error (task, error);
++        g_object_unref (task);
++        return;
++    }
++
++    /* A second SIM means an active secondary GW session on the card in slot 2;
++     * the high byte of the session index is the card */
++    if (!qmi_message_uim_get_card_status_output_get_card_status (output,
++                                                                 NULL, NULL,
++                                                                 &index_gw_secondary,
++                                                                 NULL,
++                                                                 &cards,
++                                                                 NULL) ||
++        (index_gw_secondary >> 8) != 1 ||
++        cards->len < 2 ||
++        g_array_index (cards, QmiMessageUimGetCardStatusOutputCardStatusCardsElement, 1).card_state != QMI_UIM_CARD_STATE_PRESENT) {
++        g_task_return_pointer (task, NULL, NULL);
++        g_object_unref (task);
++        return;
++    }
++
++    port = mm_broadband_modem_qmi_peek_port_qmi (MM_BROADBAND_MODEM_QMI (ctx->primary));
++    if (!port) {
++        g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_FAILED, "QMI port is gone");
++        g_object_unref (task);
++        return;
++    }
++
++    modem = create_modem (ctx->primary, port, &error);
++    if (!modem)
++        g_task_return_error (task, error);
++    else
++        g_task_return_pointer (task, modem, g_object_unref);
++    g_object_unref (task);
++}
++
++void
++mm_broadband_modem_qmi_secondary_new (MMBaseModem         *primary,
++                                      GCancellable        *cancellable,
++                                      GAsyncReadyCallback  callback,
++                                      gpointer             user_data)
++{
++    GTask      *task;
++    NewContext *ctx;
++    MMPortQmi  *port = NULL;
++    QmiClient  *client = NULL;
++
++    task = g_task_new (NULL, cancellable, callback, user_data);
++    ctx = g_slice_new0 (NewContext);
++    ctx->primary = g_object_ref (primary);
++    g_task_set_task_data (task, ctx, (GDestroyNotify) new_context_free);
++
++    /* Only modems on QRTR, where a second port on the same device is free of
++     * side effects, and only if the modem isn't disabled by an init failure */
++    if (MM_IS_BROADBAND_MODEM_QMI (primary))
++        port = mm_broadband_modem_qmi_peek_port_qmi (MM_BROADBAND_MODEM_QMI (primary));
++    if (port && mm_port_get_subsys (MM_PORT (port)) == MM_PORT_SUBSYS_QRTR)
++        client = mm_port_qmi_peek_client (port, QMI_SERVICE_UIM, MM_PORT_QMI_FLAG_DEFAULT);
++
++    if (!client) {
++        g_task_return_pointer (task, NULL, NULL);
++        g_object_unref (task);
++        return;
++    }
++
++    qmi_client_uim_get_card_status (QMI_CLIENT_UIM (client),
++                                    NULL,
++                                    10,
++                                    cancellable,
++                                    (GAsyncReadyCallback) get_card_status_ready,
++                                    task);
++}
++
++/*****************************************************************************/
++
++static void
++mm_broadband_modem_qmi_secondary_init (MMBroadbandModemQmiSecondary *self)
++{
++}
++
++/* Every hook that changes the radio, the SIM slots or the data connection is
++ * cleared: those belong to the modem object of the first SIM. */
++
++static void
++iface_modem_init (MMIfaceModemInterface *iface)
++{
++    iface_modem_parent = g_type_interface_peek_parent (iface);
++
++    iface->load_device_identifier = load_device_identifier;
++    iface->create_sim = create_sim;
++
++    /* DMS would answer with the number of the first SIM */
++    iface->load_own_numbers = NULL;
++    iface->load_own_numbers_finish = NULL;
++
++    iface->modem_power_up = power_up;
++    iface->modem_power_up_finish = (gpointer) boolean_finish;
++    iface->modem_after_power_up = NULL;
++    iface->modem_after_power_up_finish = NULL;
++    iface->modem_power_down = NULL;
++    iface->modem_power_down_finish = NULL;
++    iface->modem_power_off = NULL;
++    iface->modem_power_off_finish = NULL;
++    iface->reset = NULL;
++    iface->reset_finish = NULL;
++    iface->factory_reset = NULL;
++    iface->factory_reset_finish = NULL;
++    iface->set_current_capabilities = NULL;
++    iface->set_current_capabilities_finish = NULL;
++    iface->set_current_modes = NULL;
++    iface->set_current_modes_finish = NULL;
++    iface->set_current_bands = NULL;
++    iface->set_current_bands_finish = NULL;
++    iface->load_carrier_config = NULL;
++    iface->load_carrier_config_finish = NULL;
++    iface->setup_carrier_config = NULL;
++    iface->setup_carrier_config_finish = NULL;
++    iface->load_sim_slots = NULL;
++    iface->load_sim_slots_finish = NULL;
++    iface->set_primary_sim_slot = NULL;
++    iface->set_primary_sim_slot_finish = NULL;
++    iface->setup_sim_hot_swap = NULL;
++    iface->setup_sim_hot_swap_finish = NULL;
++    iface->check_for_sim_swap = NULL;
++    iface->check_for_sim_swap_finish = NULL;
++    iface->create_bearer = create_bearer;
++    iface->create_bearer_finish = create_bearer_finish;
++}
++
++static void
++iface_modem_3gpp_init (MMIfaceModem3gppInterface *iface)
++{
++    iface->register_in_network = register_in_network;
++    iface->register_in_network_finish = (gpointer) boolean_finish;
++    iface->scan_networks = NULL;
++    iface->scan_networks_finish = NULL;
++    iface->set_packet_service_state = NULL;
++    iface->set_packet_service_state_finish = NULL;
++    iface->set_eps_ue_mode_operation = NULL;
++    iface->set_eps_ue_mode_operation_finish = NULL;
++    iface->load_initial_eps_bearer = NULL;
++    iface->load_initial_eps_bearer_finish = NULL;
++    iface->load_initial_eps_bearer_settings = NULL;
++    iface->load_initial_eps_bearer_settings_finish = NULL;
++    iface->set_initial_eps_bearer_settings = NULL;
++    iface->set_initial_eps_bearer_settings_finish = NULL;
++    iface->load_enabled_facility_locks = NULL;
++    iface->load_enabled_facility_locks_finish = NULL;
++    iface->disable_facility_lock = NULL;
++    iface->disable_facility_lock_finish = NULL;
++}
++
++static void
++iface_modem_3gpp_profile_manager_init (MMIfaceModem3gppProfileManagerInterface *iface)
++{
++    iface->check_support = (gpointer) check_support;
++    iface->check_support_finish = (gpointer) boolean_finish;
++}
++
++static void
++iface_modem_cell_broadcast_init (MMIfaceModemCellBroadcastInterface *iface)
++{
++    iface->check_support = (gpointer) check_support;
++    iface->check_support_finish = (gpointer) boolean_finish;
++}
++
++static void
++iface_modem_messaging_init (MMIfaceModemMessagingInterface *iface)
++{
++    iface->load_supported_storages = load_supported_storages;
++    iface->load_supported_storages_finish = load_supported_storages_finish;
++    /* Keep the SMS routes the modem has, they're a setting of the card */
++    iface->set_default_storage = NULL;
++    iface->set_default_storage_finish = NULL;
++}
++
++static void
++iface_modem_location_init (MMIfaceModemLocationInterface *iface)
++{
++    iface->load_capabilities = NULL;
++    iface->load_capabilities_finish = NULL;
++}
++
++static void
++iface_modem_time_init (MMIfaceModemTimeInterface *iface)
++{
++    iface->check_support = (gpointer) check_support;
++    iface->check_support_finish = (gpointer) boolean_finish;
++}
++
++static void
++iface_modem_sar_init (MMIfaceModemSarInterface *iface)
++{
++    iface->check_support = (gpointer) check_support;
++    iface->check_support_finish = (gpointer) boolean_finish;
++}
++
++static void
++iface_modem_oma_init (MMIfaceModemOmaInterface *iface)
++{
++    iface->check_support = (gpointer) check_support;
++    iface->check_support_finish = (gpointer) boolean_finish;
++}
++
++static void
++iface_modem_firmware_init (MMIfaceModemFirmwareInterface *iface)
++{
++    iface->load_list = NULL;
++    iface->load_list_finish = NULL;
++    iface->load_current = NULL;
++    iface->load_current_finish = NULL;
++    iface->change_current = NULL;
++    iface->change_current_finish = NULL;
++    iface->load_update_settings = NULL;
++    iface->load_update_settings_finish = NULL;
++}
++
++static void
++mm_broadband_modem_qmi_secondary_class_init (MMBroadbandModemQmiSecondaryClass *klass)
++{
++}
+diff --git a/src/mm-broadband-modem-qmi-secondary.h b/src/mm-broadband-modem-qmi-secondary.h
+new file mode 100644
+index 00000000..d48968b8
+--- /dev/null
++++ b/src/mm-broadband-modem-qmi-secondary.h
+@@ -0,0 +1,51 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details:
++ */
++
++/*
++ * Modem object for the second SIM of a dual SIM dual standby QMI modem. It
++ * shares the device with the object of the first SIM, which stays in charge of
++ * everything that isn't per subscription: radio power, modes, bands, data and
++ * SIM slots. This one only does registration, SMS, calls and USSD through
++ * clients bound to the second subscription.
++ */
++
++#ifndef MM_BROADBAND_MODEM_QMI_SECONDARY_H
++#define MM_BROADBAND_MODEM_QMI_SECONDARY_H
++
++#include "mm-broadband-modem-qmi.h"
++
++#define MM_TYPE_BROADBAND_MODEM_QMI_SECONDARY   (mm_broadband_modem_qmi_secondary_get_type ())
++#define MM_IS_BROADBAND_MODEM_QMI_SECONDARY(obj) (G_TYPE_CHECK_INSTANCE_TYPE ((obj), MM_TYPE_BROADBAND_MODEM_QMI_SECONDARY))
++
++typedef struct {
++    MMBroadbandModemQmi parent;
++} MMBroadbandModemQmiSecondary;
++
++typedef struct {
++    MMBroadbandModemQmiClass parent;
++} MMBroadbandModemQmiSecondaryClass;
++
++GType mm_broadband_modem_qmi_secondary_get_type (void);
++
++/* Looks for a second SIM behind the already initialized @primary modem. If there
++ * is one, creates its modem object, to be initialized by the caller, and binds
++ * the clients of @primary to the first subscription. */
++void         mm_broadband_modem_qmi_secondary_new        (MMBaseModem          *primary,
++                                                          GCancellable         *cancellable,
++                                                          GAsyncReadyCallback   callback,
++                                                          gpointer              user_data);
++/* NULL without error if there is no second SIM */
++MMBaseModem *mm_broadband_modem_qmi_secondary_new_finish (GAsyncResult         *res,
++                                                          GError              **error);
++
++#endif /* MM_BROADBAND_MODEM_QMI_SECONDARY_H */
+diff --git a/src/mm-broadband-modem-qmi.c b/src/mm-broadband-modem-qmi.c
+index 48863c09..b2d114c4 100644
+--- a/src/mm-broadband-modem-qmi.c
++++ b/src/mm-broadband-modem-qmi.c
+@@ -25,6 +25,7 @@
+ #include <arpa/inet.h>
+ 
+ #include "mm-broadband-modem-qmi.h"
++#include "mm-broadband-modem-qmi-secondary.h"
+ 
+ #include "ModemManager.h"
+ #include <ModemManager-tags.h>
+@@ -919,6 +920,7 @@ unlock_required_uim_get_card_status_ready (QmiClientUim *client,
+ 
+     if (!mm_qmi_uim_get_card_status_output_parse (self,
+                                                   output,
++                                                  MM_IS_BROADBAND_MODEM_QMI_SECONDARY (self),
+                                                   &lock,
+                                                   NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                                                   &error)) {
+@@ -1179,6 +1181,7 @@ unlock_retries_uim_get_card_status_ready (QmiClientUim *client,
+ 
+     if (!mm_qmi_uim_get_card_status_output_parse (self,
+                                                   output,
++                                                  MM_IS_BROADBAND_MODEM_QMI_SECONDARY (self),
+                                                   &lock,
+                                                   NULL, &pin1_retries, &puk1_retries,
+                                                   NULL, &pin2_retries, &puk2_retries,
+@@ -2828,6 +2831,7 @@ get_sim_lock_status_via_get_card_status_ready (QmiClientUim *client,
+ 
+     if (!mm_qmi_uim_get_card_status_output_parse (self,
+                                                   output,
++                                                  MM_IS_BROADBAND_MODEM_QMI_SECONDARY (self),
+                                                   &lock,
+                                                   &pin1_state, NULL, NULL, &pin2_state, NULL, NULL, NULL,
+                                                   &error)) {
+@@ -14505,8 +14509,9 @@ parent_enabling_started_ready (MMBroadbandModem *_self,
+         mm_obj_dbg (self, "couldn't start parent enabling: %s", error->message);
+     }
+ 
+-    /* If the autoconnect check has already been done, we're finished */
+-    if (self->priv->autoconnect_checked) {
++    /* If the autoconnect check has already been done, we're finished. The
++     * modem object of the second SIM never touches data. */
++    if (self->priv->autoconnect_checked || MM_IS_BROADBAND_MODEM_QMI_SECONDARY (self)) {
+         g_task_return_boolean (task, TRUE);
+         g_object_unref (task);
+         return;
+@@ -14661,6 +14666,16 @@ allocate_next_client (GTask *task)
+ 
+     ctx = g_task_get_task_data (task);
+ 
++    /* The modem object of the second SIM only needs what it exposes */
++    while (MM_IS_BROADBAND_MODEM_QMI_SECONDARY (g_task_get_source_object (task)) &&
++           ctx->service_index < G_N_ELEMENTS (qmi_services) &&
++           qmi_services[ctx->service_index] != QMI_SERVICE_DMS &&
++           qmi_services[ctx->service_index] != QMI_SERVICE_NAS &&
++           qmi_services[ctx->service_index] != QMI_SERVICE_WMS &&
++           qmi_services[ctx->service_index] != QMI_SERVICE_UIM &&
++           qmi_services[ctx->service_index] != QMI_SERVICE_VOICE)
++        ctx->service_index++;
++
+     if (ctx->service_index == G_N_ELEMENTS (qmi_services)) {
+         parent_initialization_started (task);
+         return;
+@@ -14730,8 +14745,9 @@ initialization_open_port (GTask *task)
+ 
+     ctx = g_task_get_task_data (task);
+ 
++    /* The data format belongs to the modem object with the net ports */
+     mm_port_qmi_open (ctx->qmi,
+-                      TRUE,
++                      !MM_IS_BROADBAND_MODEM_QMI_SECONDARY (g_task_get_source_object (task)),
+                       NULL,
+                       (GAsyncReadyCallback)qmi_port_open_ready,
+                       task);
+@@ -14800,6 +14816,10 @@ initialization_started (MMBroadbandModem *self,
+         return;
+     }
+ 
++    /* DMS UIM commands have no notion of the second SIM, use UIM sessions */
++    if (MM_IS_BROADBAND_MODEM_QMI_SECONDARY (self))
++        MM_BROADBAND_MODEM_QMI (self)->priv->dms_uim_deprecated = TRUE;
++
+     initialization_reset_ports (task);
+ }
+ 
+diff --git a/src/mm-broadband-modem.c b/src/mm-broadband-modem.c
+index 4f267ecd..b56f8fb8 100644
+--- a/src/mm-broadband-modem.c
++++ b/src/mm-broadband-modem.c
+@@ -13661,10 +13661,20 @@ initialize_step (GTask *task)
+                                             task);
+         return;
+ 
+-    case INITIALIZE_STEP_IFACE_SIMPLE:
+-        if (ctx->self->priv->modem_state != MM_MODEM_STATE_FAILED)
++    case INITIALIZE_STEP_IFACE_SIMPLE: {
++        gboolean data_net = FALSE;
++        gboolean data_tty = FALSE;
++
++        g_object_get (ctx->self,
++                      MM_BASE_MODEM_DATA_NET_SUPPORTED, &data_net,
++                      MM_BASE_MODEM_DATA_TTY_SUPPORTED, &data_tty,
++                      NULL);
++        /* Without data support there's nothing to connect; leaving the
++         * interface out also keeps network managers away from the modem */
++        if (ctx->self->priv->modem_state != MM_MODEM_STATE_FAILED && (data_net || data_tty))
+             mm_iface_modem_simple_initialize (MM_IFACE_MODEM_SIMPLE (ctx->self));
+         ctx->step++;
++    }
+        /* fall through */
+ 
+     case INITIALIZE_STEP_LAST:
+diff --git a/src/mm-device.c b/src/mm-device.c
+index b991f18d..dbe36239 100644
+--- a/src/mm-device.c
++++ b/src/mm-device.c
+@@ -28,6 +28,10 @@
+ #include "mm-log-object.h"
+ #include "mm-daemon-enums-types.h"
+ #include "mm-bind.h"
++#include "mm-iface-modem.h"
++#if defined WITH_QMI
++#include "mm-broadband-modem-qmi-secondary.h"
++#endif
+ 
+ static void log_object_iface_init (MMLogObjectInterface *iface);
+ 
+@@ -102,6 +106,14 @@ struct _MMDevicePrivate {
+ 
+     /* Scheduled reprobe */
+     guint reprobe_id;
++
++    /* Modem object for the second SIM of a dual SIM modem, and the pending
++     * search for it */
++    MMBaseModem  *secondary;
++    GCancellable *secondary_cancellable;
++    /* It follows the first object into and out of the enabled state */
++    gboolean      primary_enabled;
++    MMModemState  secondary_state;
+ };
+ 
+ /*****************************************************************************/
+@@ -331,17 +343,18 @@ mm_device_ignore_port  (MMDevice       *self,
+ /*****************************************************************************/
+ 
+ static void
+-unexport_modem (MMDevice *self)
++unexport_modem (MMDevice    *self,
++                MMBaseModem *modem)
+ {
+     gchar *path;
+ 
+-    g_assert (MM_IS_BASE_MODEM (self->priv->modem));
++    g_assert (MM_IS_BASE_MODEM (modem));
+     g_assert (G_IS_DBUS_OBJECT_MANAGER (self->priv->object_manager));
+ 
+-    path = g_strdup (g_dbus_object_get_object_path (G_DBUS_OBJECT (self->priv->modem)));
++    path = g_strdup (g_dbus_object_get_object_path (G_DBUS_OBJECT (modem)));
+     if (path != NULL) {
+         g_dbus_object_manager_server_unexport (self->priv->object_manager, path);
+-        g_object_set (self->priv->modem,
++        g_object_set (modem,
+                       MM_BINDABLE_CONNECTION, NULL,
+                       NULL);
+         mm_obj_dbg (self, "unexported modem from path '%s'", path);
+@@ -352,17 +365,18 @@ unexport_modem (MMDevice *self)
+ /*****************************************************************************/
+ 
+ static void
+-export_modem (MMDevice *self)
++export_modem (MMDevice    *self,
++              MMBaseModem *modem)
+ {
+     g_autoptr(GDBusConnection) connection = NULL;
+     g_autofree gchar *existing_path = NULL;
+     g_autofree gchar *path = NULL;
+ 
+-    g_assert (MM_IS_BASE_MODEM (self->priv->modem));
++    g_assert (MM_IS_BASE_MODEM (modem));
+     g_assert (G_IS_DBUS_OBJECT_MANAGER (self->priv->object_manager));
+ 
+     /* If modem not yet valid (not fully initialized), don't export it */
+-    if (!mm_base_modem_get_valid (self->priv->modem)) {
++    if (!mm_base_modem_get_valid (modem)) {
+         mm_obj_dbg (self, "modem not yet fully initialized");
+         return;
+     }
+@@ -377,7 +391,7 @@ export_modem (MMDevice *self)
+     }
+ 
+     /* Don't export already exported modems */
+-    g_object_get (self->priv->modem,
++    g_object_get (modem,
+                   "g-object-path", &existing_path,
+                   NULL);
+     if (existing_path) {
+@@ -387,14 +401,14 @@ export_modem (MMDevice *self)
+ 
+     /* No outstanding port tasks, so if the modem is valid we can export it */
+ 
+-    path = g_strdup_printf (MM_DBUS_MODEM_PREFIX "/%d", mm_base_modem_get_dbus_id (self->priv->modem));
+-    g_object_set (self->priv->modem,
++    path = g_strdup_printf (MM_DBUS_MODEM_PREFIX "/%d", mm_base_modem_get_dbus_id (modem));
++    g_object_set (modem,
+                   "g-object-path", path,
+                   MM_BINDABLE_CONNECTION, connection,
+                   NULL);
+ 
+     g_dbus_object_manager_server_export (self->priv->object_manager,
+-                                         G_DBUS_OBJECT_SKELETON (self->priv->modem));
++                                         G_DBUS_OBJECT_SKELETON (modem));
+ 
+     mm_obj_dbg (self, " exported modem at path '%s'", path);
+ }
+@@ -444,9 +458,185 @@ mm_device_initialize_modem (MMDevice *self)
+ 
+ /*****************************************************************************/
+ 
++static void
++secondary_operation_ready (MMBaseModem  *modem,
++                           GAsyncResult *res,
++                           gpointer      enable)
++{
++    g_autoptr(GError) error = NULL;
++
++    if (enable ?
++        !mm_base_modem_enable_finish (modem, res, &error) :
++        !mm_base_modem_disable_finish (modem, res, &error))
++        mm_obj_warn (modem, "couldn't follow the state of the first modem object: %s", error->message);
++}
++
++static void
++secondary_follow_primary (MMDevice *self)
++{
++    MMModemState state = MM_MODEM_STATE_UNKNOWN;
++
++    g_object_get (self->priv->secondary,
++                  MM_IFACE_MODEM_STATE, &state,
++                  NULL);
++
++    if (self->priv->primary_enabled && state == MM_MODEM_STATE_DISABLED)
++        mm_base_modem_enable (self->priv->secondary,
++                              MM_OPERATION_LOCK_REQUIRED,
++                              (GAsyncReadyCallback) secondary_operation_ready,
++                              GINT_TO_POINTER (TRUE));
++    else if (!self->priv->primary_enabled && state >= MM_MODEM_STATE_ENABLED)
++        mm_base_modem_disable (self->priv->secondary,
++                               MM_OPERATION_LOCK_REQUIRED,
++                               MM_OPERATION_PRIORITY_DEFAULT,
++                               (GAsyncReadyCallback) secondary_operation_ready,
++                               GINT_TO_POINTER (FALSE));
++}
++
++static gboolean
++is_primary_enabled (MMDevice *self)
++{
++    MMModemState state = MM_MODEM_STATE_UNKNOWN;
++
++    g_object_get (self->priv->modem,
++                  MM_IFACE_MODEM_STATE, &state,
++                  NULL);
++    return state >= MM_MODEM_STATE_ENABLED;
++}
++
++static void
++primary_state_changed (MMBaseModem *modem,
++                       GParamSpec  *pspec,
++                       MMDevice    *self)
++{
++    gboolean enabled;
++
++    enabled = is_primary_enabled (self);
++    if (enabled == self->priv->primary_enabled)
++        return;
++    self->priv->primary_enabled = enabled;
++    secondary_follow_primary (self);
++}
++
++static void
++secondary_state_changed (MMBaseModem *modem,
++                         GParamSpec  *pspec,
++                         MMDevice    *self)
++{
++    MMModemState previous;
++
++    previous = self->priv->secondary_state;
++    g_object_get (modem,
++                  MM_IFACE_MODEM_STATE, &self->priv->secondary_state,
++                  NULL);
++    /* Ready for the first time, e.g. once its PIN has been sent */
++    if (self->priv->secondary_state == MM_MODEM_STATE_DISABLED &&
++        previous < MM_MODEM_STATE_DISABLED &&
++        g_dbus_object_get_object_path (G_DBUS_OBJECT (modem)))
++        secondary_follow_primary (self);
++}
++
++static void
++secondary_teardown_ready (MMBaseModem  *modem,
++                          GAsyncResult *res,
++                          gpointer      unused)
++{
++    g_autoptr(GError) error = NULL;
++
++    if (!mm_base_modem_teardown_ports_finish (modem, res, &error))
++        mm_obj_warn (modem, "tearing down ports failed: %s", error->message);
++    g_object_run_dispose (G_OBJECT (modem));
++    g_object_unref (modem);
++}
++
++static void
++remove_secondary (MMDevice *self)
++{
++    MMBaseModem *modem;
++
++    g_cancellable_cancel (self->priv->secondary_cancellable);
++    g_clear_object (&self->priv->secondary_cancellable);
++
++    modem = g_steal_pointer (&self->priv->secondary);
++    if (!modem)
++        return;
++
++    g_signal_handlers_disconnect_by_data (modem, self);
++    g_signal_handlers_disconnect_by_func (self->priv->modem, primary_state_changed, self);
++    if (self->priv->object_manager)
++        unexport_modem (self, modem);
++    g_cancellable_cancel (mm_base_modem_peek_cancellable (modem));
++    mm_base_modem_teardown_ports (modem,
++                                  (GAsyncReadyCallback) secondary_teardown_ready,
++                                  NULL);
++}
++
++static void
++secondary_valid (MMBaseModem *modem,
++                 GParamSpec  *pspec,
++                 MMDevice    *self)
++{
++    if (!mm_base_modem_get_valid (modem)) {
++        remove_secondary (self);
++        return;
++    }
++
++    export_modem (self, modem);
++    secondary_follow_primary (self);
++}
++
++#if defined WITH_QMI
++static void
++secondary_new_ready (GObject      *unused,
++                     GAsyncResult *res,
++                     MMDevice     *_self) /* full reference */
++{
++    g_autoptr(MMDevice)  self = _self;
++    g_autoptr(GError)    error = NULL;
++    MMBaseModem         *modem;
++
++    modem = mm_broadband_modem_qmi_secondary_new_finish (res, &error);
++    if (!modem) {
++        /* A cancelled search belongs to a modem that is already gone */
++        if (error && !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++            mm_obj_warn (self, "couldn't create modem object for the second SIM: %s", error->message);
++        return;
++    }
++
++    mm_obj_msg (self, "creating modem object for the second SIM");
++    self->priv->secondary = modem;
++    self->priv->secondary_state = MM_MODEM_STATE_UNKNOWN;
++    self->priv->primary_enabled = is_primary_enabled (self);
++    g_signal_connect (modem, "notify::" MM_BASE_MODEM_VALID, G_CALLBACK (secondary_valid), self);
++    g_signal_connect (modem, "notify::" MM_IFACE_MODEM_STATE, G_CALLBACK (secondary_state_changed), self);
++    g_signal_connect (self->priv->modem, "notify::" MM_IFACE_MODEM_STATE, G_CALLBACK (primary_state_changed), self);
++    mm_base_modem_initialize (modem,
++                              MM_OPERATION_LOCK_REQUIRED,
++                              (GAsyncReadyCallback) initialize_ready,
++                              g_object_ref (self));
++}
++#endif
++
++static void
++find_secondary (MMDevice *self)
++{
++#if defined WITH_QMI
++    if (self->priv->secondary || self->priv->secondary_cancellable)
++        return;
++
++    self->priv->secondary_cancellable = g_cancellable_new ();
++    mm_broadband_modem_qmi_secondary_new (self->priv->modem,
++                                          self->priv->secondary_cancellable,
++                                          (GAsyncReadyCallback) secondary_new_ready,
++                                          g_object_ref (self));
++#endif
++}
++
+ static void
+ clear_modem (MMDevice *self)
+ {
++    remove_secondary (self);
++
+     if (self->priv->modem_valid_id) {
+         g_signal_handler_disconnect (self->priv->modem, self->priv->modem_valid_id);
+         self->priv->modem_valid_id = 0;
+@@ -503,7 +693,8 @@ mm_device_remove_modem (MMDevice            *self,
+         return;
+     }
+ 
+-    unexport_modem (self);
++    remove_secondary (self);
++    unexport_modem (self, self->priv->modem);
+     g_cancellable_cancel (mm_base_modem_peek_cancellable (self->priv->modem));
+     mm_base_modem_teardown_ports (self->priv->modem,
+                                   (GAsyncReadyCallback)teardown_ports_ready,
+@@ -517,7 +708,7 @@ void
+ mm_device_remove_modem_quick (MMDevice *self)
+ {
+     if (self->priv->modem) {
+-        unexport_modem (self);
++        unexport_modem (self, self->priv->modem);
+         clear_modem (self);
+     }
+ }
+@@ -578,9 +769,10 @@ modem_valid (MMBaseModem *modem,
+          * It may happen that the initialization sequence fails because the
+          * modem gets disconnected, and in that case we don't really need
+          * to export it */
+-        if (self->priv->modem)
+-            export_modem (self);
+-        else
++        if (self->priv->modem) {
++            export_modem (self, self->priv->modem);
++            find_secondary (self);
++        } else
+             mm_obj_dbg (self, "not exporting modem; no longer available");
+     }
+ }
+@@ -731,6 +923,12 @@ mm_device_peek_modem (MMDevice *self)
+             NULL);
+ }
+ 
++MMBaseModem *
++mm_device_peek_secondary_modem (MMDevice *self)
++{
++    return self->priv->secondary;
++}
++
+ MMBaseModem *
+ mm_device_get_modem (MMDevice *self)
+ {
+diff --git a/src/mm-device.h b/src/mm-device.h
+index 12732056..8772e3f6 100644
+--- a/src/mm-device.h
++++ b/src/mm-device.h
+@@ -114,6 +114,8 @@ GObject         *mm_device_peek_plugin          (MMDevice       *self);
+ GObject         *mm_device_get_plugin           (MMDevice       *self);
+ MMBaseModem     *mm_device_peek_modem           (MMDevice       *self);
+ MMBaseModem     *mm_device_get_modem            (MMDevice       *self);
++/* Modem object of the second SIM, if any */
++MMBaseModem     *mm_device_peek_secondary_modem (MMDevice       *self);
+ gboolean         mm_device_get_hotplugged       (MMDevice       *self);
+ void             mm_device_reset_hotplugged     (MMDevice       *self);
+ gboolean         mm_device_get_inhibited        (MMDevice       *self);
+diff --git a/src/mm-modem-helpers-qmi.c b/src/mm-modem-helpers-qmi.c
+index 9fc10cdd..b374fdd0 100644
+--- a/src/mm-modem-helpers-qmi.c
++++ b/src/mm-modem-helpers-qmi.c
+@@ -2913,6 +2913,7 @@ mm_firmware_unique_id_to_qmi_unique_id (const gchar  *unique_id,
+ gboolean
+ mm_qmi_uim_get_card_status_output_parse (gpointer                           log_object,
+                                          QmiMessageUimGetCardStatusOutput  *output,
++                                         gboolean                           secondary,
+                                          MMModemLock                       *o_lock,
+                                          QmiUimPinState                    *o_pin1_state,
+                                          guint                             *o_pin1_retries,
+@@ -2931,15 +2932,16 @@ mm_qmi_uim_get_card_status_output_parse (gpointer                           log_
+     guint8       gw_primary_application_i = 0;
+     MMModemLock  lock = MM_MODEM_LOCK_UNKNOWN;
+ 
+-    /* This command supports MULTIPLE cards with MULTIPLE applications each. For our
+-     * purposes, we're going to consider as the SIM to use the one identified as
+-     * 'primary GW' exclusively. We don't really support Dual Sim Dual Standby yet. */
++    /* This command supports MULTIPLE cards with MULTIPLE applications each. The
++     * SIM to use is the one identified as 'primary GW', or as 'secondary GW' for
++     * the modem object of the second SIM; in the latter case the 'primary'
++     * variables below refer to the secondary session. */
+ 
+     qmi_message_uim_get_card_status_output_get_card_status (
+         output,
+-        &index_gw_primary,
++        secondary ? NULL : &index_gw_primary,
+         NULL, /* index_1x_primary */
+-        NULL, /* index_gw_secondary */
++        secondary ? &index_gw_primary : NULL,
+         NULL, /* index_1x_secondary */
+         &cards,
+         NULL);
+diff --git a/src/mm-modem-helpers-qmi.h b/src/mm-modem-helpers-qmi.h
+index 4f97bb65..61d95399 100644
+--- a/src/mm-modem-helpers-qmi.h
++++ b/src/mm-modem-helpers-qmi.h
+@@ -235,6 +235,7 @@ GArray *mm_firmware_unique_id_to_qmi_unique_id (const gchar  *unique_id,
+ 
+ gboolean mm_qmi_uim_get_card_status_output_parse (gpointer                           log_object,
+                                                   QmiMessageUimGetCardStatusOutput  *output,
++                                                  gboolean                           secondary,
+                                                   MMModemLock                       *o_lock,
+                                                   QmiUimPinState                    *o_pin1_state,
+                                                   guint                             *o_pin1_retries,
+diff --git a/src/mm-port-qmi.c b/src/mm-port-qmi.c
+index 67eee0e9..984193b2 100644
+--- a/src/mm-port-qmi.c
++++ b/src/mm-port-qmi.c
+@@ -57,6 +57,7 @@ struct _MMPortQmiPrivate {
+     gboolean   in_progress;
+     QmiDevice *qmi_device;
+     GList     *services;
++    MMPortQmiSubscription subscription;
+     gchar     *net_driver;
+     gchar     *net_sysfs_path;
+     guint      net_preallocated_links_requested;
+@@ -269,6 +270,123 @@ mm_port_qmi_release_client (MMPortQmi     *self,
+ 
+ /*****************************************************************************/
+ 
++/*****************************************************************************/
++/* Subscription binding */
++
++static gboolean
++service_has_subscription (QmiService service)
++{
++    return (service == QMI_SERVICE_NAS ||
++            service == QMI_SERVICE_WMS ||
++            service == QMI_SERVICE_VOICE);
++}
++
++static void
++bind_client (MMPortQmi           *self,
++             QmiClient           *client,
++             GAsyncReadyCallback  callback,
++             gpointer             user_data)
++{
++    guint8 id;
++
++    id = (self->priv->subscription == MM_PORT_QMI_SUBSCRIPTION_SECONDARY) ? 1 : 0;
++    mm_obj_dbg (self, "binding '%s' client to subscription %u...",
++                qmi_service_get_string (qmi_client_get_service (client)), id);
++
++    switch (qmi_client_get_service (client)) {
++    case QMI_SERVICE_NAS: {
++        g_autoptr(QmiMessageNasBindSubscriptionInput) input = NULL;
++
++        input = qmi_message_nas_bind_subscription_input_new ();
++        qmi_message_nas_bind_subscription_input_set_subscription (input, id, NULL);
++        qmi_client_nas_bind_subscription (QMI_CLIENT_NAS (client), input, 5, NULL, callback, user_data);
++        break;
++    }
++    case QMI_SERVICE_WMS: {
++        g_autoptr(QmiMessageWmsBindSubscriptionInput) input = NULL;
++
++        input = qmi_message_wms_bind_subscription_input_new ();
++        qmi_message_wms_bind_subscription_input_set_subscription (input, id, NULL);
++        qmi_client_wms_bind_subscription (QMI_CLIENT_WMS (client), input, 5, NULL, callback, user_data);
++        break;
++    }
++    case QMI_SERVICE_VOICE: {
++        g_autoptr(QmiMessageVoiceBindSubscriptionInput) input = NULL;
++
++        input = qmi_message_voice_bind_subscription_input_new ();
++        qmi_message_voice_bind_subscription_input_set_subscription (input, id, NULL);
++        qmi_client_voice_bind_subscription (QMI_CLIENT_VOICE (client), input, 5, NULL, callback, user_data);
++        break;
++    }
++    default:
++        g_assert_not_reached ();
++    }
++}
++
++static gboolean
++bind_client_finish (QmiClient     *client,
++                    GAsyncResult  *res,
++                    GError       **error)
++{
++    switch (qmi_client_get_service (client)) {
++    case QMI_SERVICE_NAS: {
++        g_autoptr(QmiMessageNasBindSubscriptionOutput) output = NULL;
++
++        output = qmi_client_nas_bind_subscription_finish (QMI_CLIENT_NAS (client), res, error);
++        return output && qmi_message_nas_bind_subscription_output_get_result (output, error);
++    }
++    case QMI_SERVICE_WMS: {
++        g_autoptr(QmiMessageWmsBindSubscriptionOutput) output = NULL;
++
++        output = qmi_client_wms_bind_subscription_finish (QMI_CLIENT_WMS (client), res, error);
++        return output && qmi_message_wms_bind_subscription_output_get_result (output, error);
++    }
++    case QMI_SERVICE_VOICE: {
++        g_autoptr(QmiMessageVoiceBindSubscriptionOutput) output = NULL;
++
++        output = qmi_client_voice_bind_subscription_finish (QMI_CLIENT_VOICE (client), res, error);
++        return output && qmi_message_voice_bind_subscription_output_get_result (output, error);
++    }
++    default:
++        g_assert_not_reached ();
++    }
++}
++
++static void
++bind_existing_client_ready (QmiClient    *client,
++                            GAsyncResult *res,
++                            MMPortQmi    *self)
++{
++    g_autoptr(GError) error = NULL;
++
++    if (!bind_client_finish (client, res, &error))
++        mm_obj_warn (self, "couldn't bind '%s' client to subscription: %s",
++                     qmi_service_get_string (qmi_client_get_service (client)), error->message);
++    g_object_unref (self);
++}
++
++void
++mm_port_qmi_set_subscription (MMPortQmi             *self,
++                              MMPortQmiSubscription  subscription)
++{
++    GList *l;
++
++    if (self->priv->subscription == subscription)
++        return;
++    self->priv->subscription = subscription;
++
++    for (l = self->priv->services; l; l = g_list_next (l)) {
++        ServiceInfo *info = l->data;
++
++        if (service_has_subscription (info->service))
++            bind_client (self, info->client,
++                         (GAsyncReadyCallback) bind_existing_client_ready,
++                         g_object_ref (self));
++    }
++}
++
++/*****************************************************************************/
++
+ typedef struct {
+     ServiceInfo *info;
+ } AllocateClientContext;
+@@ -291,6 +409,63 @@ mm_port_qmi_allocate_client_finish (MMPortQmi *self,
+     return g_task_propagate_boolean (G_TASK (res), error);
+ }
+ 
++static void
++allocate_client_complete (GTask *task)
++{
++    MMPortQmi             *self;
++    AllocateClientContext *ctx;
++
++    self = g_task_get_source_object (task);
++    ctx  = g_task_get_task_data (task);
++
++    /* Move the service info to our internal list */
++    self->priv->services = g_list_prepend (self->priv->services, ctx->info);
++    ctx->info = NULL;
++    g_task_return_boolean (task, TRUE);
++    g_object_unref (task);
++}
++
++static void
++bind_new_client_ready (QmiClient    *client,
++                       GAsyncResult *res,
++                       GTask        *task)
++{
++    MMPortQmi             *self;
++    AllocateClientContext *ctx;
++    GError                *error = NULL;
++
++    self = g_task_get_source_object (task);
++    ctx  = g_task_get_task_data (task);
++
++    if (bind_client_finish (client, res, &error)) {
++        allocate_client_complete (task);
++        return;
++    }
++
++    /* An unbound NAS client reports the first SIM, which is still better than
++     * losing SMS and calls because registration can't be queried. Unbound WMS
++     * or Voice clients would mix up both SIMs, so those fail. */
++    if (ctx->info->service == QMI_SERVICE_NAS) {
++        mm_obj_warn (self, "couldn't bind 'nas' client, registration will be the one of the first SIM: %s",
++                     error->message);
++        g_error_free (error);
++        allocate_client_complete (task);
++        return;
++    }
++
++    g_prefix_error (&error,
++                    "Couldn't bind client for service '%s': ",
++                    qmi_service_get_string (ctx->info->service));
++    if (self->priv->qmi_device)
++        qmi_device_release_client (self->priv->qmi_device,
++                                   ctx->info->client,
++                                   QMI_DEVICE_RELEASE_CLIENT_FLAGS_RELEASE_CID,
++                                   3, NULL, NULL, NULL);
++    g_clear_object (&ctx->info->client);
++    g_task_return_error (task, error);
++    g_object_unref (task);
++}
++
+ static void
+ allocate_client_ready (QmiDevice *qmi_device,
+                        GAsyncResult *res,
+@@ -308,14 +483,17 @@ allocate_client_ready (QmiDevice *qmi_device,
+                         "Couldn't create client for service '%s': ",
+                         qmi_service_get_string (ctx->info->service));
+         g_task_return_error (task, error);
+-    } else {
+-        /* Move the service info to our internal list */
+-        self->priv->services = g_list_prepend (self->priv->services, ctx->info);
+-        ctx->info = NULL;
+-        g_task_return_boolean (task, TRUE);
++        g_object_unref (task);
++        return;
+     }
+ 
+-    g_object_unref (task);
++    if (self->priv->subscription != MM_PORT_QMI_SUBSCRIPTION_ANY &&
++        service_has_subscription (ctx->info->service)) {
++        bind_client (self, ctx->info->client, (GAsyncReadyCallback) bind_new_client_ready, task);
++        return;
++    }
++
++    allocate_client_complete (task);
+ }
+ 
+ void
+diff --git a/src/mm-port-qmi.h b/src/mm-port-qmi.h
+index 148067fa..8e19a4ba 100644
+--- a/src/mm-port-qmi.h
++++ b/src/mm-port-qmi.h
+@@ -97,6 +97,19 @@ typedef enum {
+     MM_PORT_QMI_FLAG_WDS_IPV6 = 2,
+ } MMPortQmiFlag;
+ 
++/* Subscription the clients of a port are bound to, on modems with two active
++ * SIMs */
++typedef enum {
++    MM_PORT_QMI_SUBSCRIPTION_ANY = 0, /* not bound */
++    MM_PORT_QMI_SUBSCRIPTION_PRIMARY,
++    MM_PORT_QMI_SUBSCRIPTION_SECONDARY,
++} MMPortQmiSubscription;
++
++/* Binds the NAS, WMS and Voice clients of the port, both the ones already
++ * allocated and the ones allocated later on */
++void     mm_port_qmi_set_subscription       (MMPortQmi             *self,
++                                             MMPortQmiSubscription  subscription);
++
+ void     mm_port_qmi_allocate_client        (MMPortQmi            *self,
+                                              QmiService            service,
+                                              guint                 flag,
+diff --git a/src/mm-sim-qmi.c b/src/mm-sim-qmi.c
+index f06f4808..dc3062d5 100644
+--- a/src/mm-sim-qmi.c
++++ b/src/mm-sim-qmi.c
+@@ -27,6 +27,7 @@
+ #include <libmm-glib.h>
+ 
+ #include "mm-broadband-modem-qmi.h"
++#include "mm-broadband-modem-qmi-secondary.h"
+ #include "mm-log-object.h"
+ #include "mm-sim-qmi.h"
+ #include "mm-modem-helpers-qmi.h"
+@@ -53,6 +54,20 @@ static const guint16 adf_file_path[] = { 0x3F00, 0x7FFF };
+ 
+ /*****************************************************************************/
+ 
++/* Whether this is the SIM of the modem object of the second SIM, in slot 2 */
++static gboolean
++is_secondary (MMSimQmi *self)
++{
++    g_autoptr(MMBaseModem) modem = NULL;
++
++    g_object_get (self,
++                  MM_BASE_SIM_MODEM, &modem,
++                  NULL);
++    return MM_IS_BROADBAND_MODEM_QMI_SECONDARY (modem);
++}
++
++/*****************************************************************************/
++
+ static gboolean
+ ensure_qmi_client (GTask       *task,
+                    MMSimQmi    *self,
+@@ -143,7 +158,7 @@ uim_get_card_status_ready (QmiClientUim *client,
+     output = qmi_client_uim_get_card_status_finish (client, res, &error);
+     if (!output ||
+         !qmi_message_uim_get_card_status_output_get_result (output, &error) ||
+-        (!mm_qmi_uim_get_card_status_output_parse (self, output, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &error) &&
++        (!mm_qmi_uim_get_card_status_output_parse (self, output, is_secondary (self), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &error) &&
+          (g_error_matches (error, MM_MOBILE_EQUIPMENT_ERROR, MM_MOBILE_EQUIPMENT_ERROR_SIM_NOT_INSERTED) ||
+           g_error_matches (error, MM_CORE_ERROR, MM_CORE_ERROR_RETRY)))) {
+         mm_obj_dbg (self, "sim not yet considered ready... retrying");
+@@ -296,7 +311,9 @@ uim_read (MMSimQmi            *self,
+     aid = g_array_new (FALSE, FALSE, sizeof (guint8)); /* empty AID */
+     qmi_message_uim_read_transparent_input_set_session (
+         input,
+-        QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING,
++        (is_secondary (self) ?
++         QMI_UIM_SESSION_TYPE_SECONDARY_GW_PROVISIONING :
++         QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING),
+         aid,
+         NULL);
+     g_array_unref (aid);
+@@ -1187,7 +1204,9 @@ uim_verify_pin (MMSimQmi *self,
+     aid = g_array_new (FALSE, FALSE, sizeof (guint8)); /* empty AID */
+     qmi_message_uim_verify_pin_input_set_session (
+         input,
+-        QMI_UIM_SESSION_TYPE_CARD_SLOT_1,
++        (is_secondary (self) ?
++         QMI_UIM_SESSION_TYPE_CARD_SLOT_2 :
++         QMI_UIM_SESSION_TYPE_CARD_SLOT_1),
+         aid,
+         NULL);
+     g_array_unref (aid);
+@@ -1349,7 +1368,9 @@ uim_unblock_pin (MMSimQmi *self,
+     aid = g_array_new (FALSE, FALSE, sizeof (guint8)); /* empty AID */
+     qmi_message_uim_unblock_pin_input_set_session (
+         input,
+-        QMI_UIM_SESSION_TYPE_CARD_SLOT_1,
++        (is_secondary (self) ?
++         QMI_UIM_SESSION_TYPE_CARD_SLOT_2 :
++         QMI_UIM_SESSION_TYPE_CARD_SLOT_1),
+         aid,
+         NULL);
+     g_array_unref (aid);
+@@ -1519,7 +1540,9 @@ uim_change_pin (MMSimQmi *self,
+     aid = g_array_new (FALSE, FALSE, sizeof (guint8)); /* empty AID */
+     qmi_message_uim_change_pin_input_set_session (
+         input,
+-        QMI_UIM_SESSION_TYPE_CARD_SLOT_1,
++        (is_secondary (self) ?
++         QMI_UIM_SESSION_TYPE_CARD_SLOT_2 :
++         QMI_UIM_SESSION_TYPE_CARD_SLOT_1),
+         aid,
+         NULL);
+     g_array_unref (aid);
+@@ -1688,7 +1711,9 @@ uim_enable_pin (MMSimQmi *self,
+     aid = g_array_new (FALSE, FALSE, sizeof (guint8)); /* empty AID */
+     qmi_message_uim_set_pin_protection_input_set_session (
+         input,
+-        QMI_UIM_SESSION_TYPE_CARD_SLOT_1,
++        (is_secondary (self) ?
++         QMI_UIM_SESSION_TYPE_CARD_SLOT_2 :
++         QMI_UIM_SESSION_TYPE_CARD_SLOT_1),
+         aid,
+         NULL);
+     g_array_unref (aid);

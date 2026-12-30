@@ -2,13 +2,14 @@
 maintainer="Achill Gilgenast <achill@achill.org>"
 pkgname=modemmanager
 pkgver=1.25.95_git20261117
-pkgrel=101
+pkgrel=102
 _commit=2c0ecd73fc024f3f906a38b4490f31bee65b437e
 pkgdesc="ModemManager library"
 url="https://www.freedesktop.org/wiki/Software/ModemManager"
 arch="all"
 license="GPL-2.0-or-later AND LGPL-2.1-or-later"
 depends="
+	libqmi>=1.38.0_git20261115-r101
 	dbus
 	libmm-glib=$pkgver-r$pkgrel
 	mobile-broadband-provider-info
@@ -23,7 +24,7 @@ makedepends="
 	gtk-doc
 	libgudev-dev
 	libmbim-dev
-	libqmi-dev
+	libqmi-dev>=1.38.0_git20261115-r101
 	linux-headers
 	meson
 	polkit-dev
@@ -48,7 +49,7 @@ source="https://gitlab.freedesktop.org/mobile-broadband/ModemManager/-/archive/$
 
 	0001-intel-XMM7360-fix-big-endian-handling-of-ASN-integer.patch
 	0002-shared-qmi-keep-first-logical-slot-with-two-active-SIMs.patch
-	0003-broadband-modem-qmi-receive-SMS-of-the-second-subscription.patch
+	0003-qmi-second-modem-object-for-the-second-SIM.patch
 	"
 #builddir="$srcdir"/ModemManager-$pkgver
 builddir="$srcdir"/ModemManager-$_commit
@@ -104,5 +105,5 @@ sha512sums="
 6e234cebcdec6d1afbca164ee5c13c96f7132ef31231d5c043cc5750ebe99e362a384d0463874b3c1c30799b433e0d3286add03af13c97fa406b4b5d2b78880c  modemmanager.initd
 f06e9b89acab5b61c5965658d62551b0f168066384674f7c4dd56feb6f811c82c640470e634e32d8c4ef62290588cf974aa5f213e5c67e797a06d33e61fa24ec  0001-intel-XMM7360-fix-big-endian-handling-of-ASN-integer.patch
 749baafa11fdf4baac8aef91c1c742ef6badfcbba85dc454bd85f3ed71f3f23e363dab26d80da228e27ff5d12a79c487c7cf66bd8b84aad95b8d96b8fad523aa  0002-shared-qmi-keep-first-logical-slot-with-two-active-SIMs.patch
-d07e5d2313cf0197dd7f0d1d72595482c3ad152e1c218f809e261e5cd504c9412d0dfb7c74182afadf04cb9fb72638d69c7d46f1a71cd1854c2373d49826b5bd  0003-broadband-modem-qmi-receive-SMS-of-the-second-subscription.patch
+d07e5d2313cf0197dd7f0d1d72595482c3ad152e1c218f809e261e5cd504c9412d0dfb7c74182afadf04cb9fb72638d69c7d46f1a71cd1854c2373d49826b5bd  0003-qmi-second-modem-object-for-the-second-SIM.patch
 "

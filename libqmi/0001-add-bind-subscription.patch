@@ -1,0 +1,81 @@
+Subject: [PATCH] wms, voice, nas: add Bind Subscription
+
+Needed to talk to the second subscription of a dual SIM dual standby modem.
+The message ids come from the vendor headers.
+---
+
+diff --git a/data/qmi-service-nas.json b/data/qmi-service-nas.json
+index 7c9499b..4f45d51 100644
+--- a/data/qmi-service-nas.json
++++ b/data/qmi-service-nas.json
+@@ -2281,6 +2281,20 @@
+                      "format"        : "guint32",
+                      "public-format" : "QmiNasNetworkNameSource" } ] },
+ 
++  // *********************************************************************************
++  {  "name"    : "Bind Subscription",
++     "type"    : "Message",
++     "service" : "NAS",
++     "id"      : "0x0045",
++     "since"   : "1.40",
++     "input"   : [  { "name"      : "Subscription",
++                      "id"        : "0x01",
++                      "mandatory" : "yes",
++                      "type"      : "TLV",
++                      "since"     : "1.40",
++                      "format"    : "guint8" } ],
++     "output"  : [  { "common-ref" : "Operation Result" } ] },
++
+   // *********************************************************************************
+   {  "name"    : "Network Time",
+      "type"    : "Indication",
+diff --git a/data/qmi-service-voice.json b/data/qmi-service-voice.json
+index a8cd205..a44531e 100644
+--- a/data/qmi-service-voice.json
++++ b/data/qmi-service-voice.json
+@@ -18,6 +18,20 @@
+     {  "name"    : "QMI Indication Voice",
+        "type"    : "Indication-ID-Enum" },
+ 
++  // *********************************************************************************
++  {  "name"    : "Bind Subscription",
++     "type"    : "Message",
++     "service" : "VOICE",
++     "id"      : "0x0044",
++     "since"   : "1.40",
++     "input"   : [  { "name"      : "Subscription",
++                      "id"        : "0x01",
++                      "mandatory" : "yes",
++                      "type"      : "TLV",
++                      "since"     : "1.40",
++                      "format"    : "guint8" } ],
++     "output"  : [  { "common-ref" : "Operation Result" } ] },
++
+     // *********************************************************************************
+     {  "name"    : "Indication Register",
+        "type"    : "Message",
+diff --git a/data/qmi-service-wms.json b/data/qmi-service-wms.json
+index 8a0231e..cdf2da5 100644
+--- a/data/qmi-service-wms.json
++++ b/data/qmi-service-wms.json
+@@ -768,6 +768,20 @@
+                       "public-format" : "gboolean" } ],
+      "output"  : [  { "common-ref"    : "Operation Result" } ] },
+ 
++  // *********************************************************************************
++  {  "name"    : "Bind Subscription",
++     "type"    : "Message",
++     "service" : "WMS",
++     "id"      : "0x004C",
++     "since"   : "1.40",
++     "input"   : [  { "name"      : "Subscription",
++                      "id"        : "0x01",
++                      "mandatory" : "yes",
++                      "type"      : "TLV",
++                      "since"     : "1.40",
++                      "format"    : "guint8" } ],
++     "output"  : [  { "common-ref" : "Operation Result" } ] },
++
+   // *********************************************************************************
+   {  "name"    : "Get Transport Network Registration Status",
+      "type"    : "Message",

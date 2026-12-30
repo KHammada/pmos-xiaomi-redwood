@@ -3,7 +3,7 @@ maintainer="Achill Gilgenast <achill@achill.org>"
 pkgname=libqmi
 pkgver=1.38.0_git20261115
 _commit=1cad48593c8335b9b18992f97bf5320b110a112a
-pkgrel=100
+pkgrel=101
 pkgdesc="QMI modem protocol helper library"
 url="https://www.freedesktop.org/wiki/Software/libqmi"
 arch="all"
@@ -28,7 +28,7 @@ subpackages="
 	"
 #source="https://gitlab.freedesktop.org/mobile-broadband/libqmi/-/archive/$pkgver/libqmi-$pkgver.tar.gz"
 source="https://gitlab.freedesktop.org/mobile-broadband/libqmi/-/archive/$_commit/libqmi-$_commit.tar.gz
-	0001-wms-add-bind-subscription.patch
+	0001-add-bind-subscription.patch
 	"
 builddir="$srcdir/$pkgname-$_commit"
 
@@ -59,5 +59,5 @@ utils() {
 
 sha512sums="
 2ca6c039a07d42594ce6b1adfd5d5286f9b21e04081ba88a79c63fc6b9112ce66201a4003faea73c00c8ee2fc96de8f34b2c637c77602a7ce4c48bdf84773e8d  libqmi-1cad48593c8335b9b18992f97bf5320b110a112a.tar.gz
-bc25a5cfadc377d24fa33d013f774af08bf058ec3e42dfdb4d8586fd76dff990837c5fc298af60a1fd0ec85e4992a9a82d10147d0706265db7860c0424111098  0001-wms-add-bind-subscription.patch
+bc25a5cfadc377d24fa33d013f774af08bf058ec3e42dfdb4d8586fd76dff990837c5fc298af60a1fd0ec85e4992a9a82d10147d0706265db7860c0424111098  0001-add-bind-subscription.patch
 "
