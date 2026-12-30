@@ -13,8 +13,8 @@ fingerprint has its own detailed workup in [`fingerprint/`](fingerprint/).
 | Internal speaker | Works only after a manual UCM fix, not in the build; weak | [`ram-test.md`](ram-test.md), [`audio/`](audio/) |
 | Mobile data, SIM 1 | Works with a connection profile added by hand | [`ram-test.md`](ram-test.md) |
 | SMS | Received on both SIMs; sent from SIM 1. Sending from SIM 2 untested | [`dual-sim.md`](dual-sim.md) |
-| Calls | SIM 2 rang once; answering and audio untested. Uplink fix built into a local kernel | [`dual-sim.md`](dual-sim.md), [`audio/`](audio/) |
-| Fingerprint | Finger events and image capture work; no enrollment, no unlock | [`fingerprint/linux-port.md`](fingerprint/linux-port.md) |
+| Calls | SIM 2 rang once; answering and audio untested. Uplink fix in the kernel package | [`dual-sim.md`](dual-sim.md), [`audio/`](audio/) |
+| Fingerprint | Finger events and image capture work (driver and TEE in the kernel package since `r101`); no enrollment, no unlock | [`fingerprint/linux-port.md`](fingerprint/linux-port.md) |
 | Power-button wake | Analyzed, not tested | [`power-wake.md`](power-wake.md) |
 | Cameras, NFC, USB-C video | Not started on Linux | [`camera/`](camera/) |
 
