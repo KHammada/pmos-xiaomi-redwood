@@ -3,7 +3,7 @@
 pkgname=device-xiaomi-redwood
 pkgdesc="Xiaomi POCO X5 Pro 5G / Redmi Note 12 Pro Speed"
 pkgver=1
-pkgrel=19
+pkgrel=21
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -40,6 +40,7 @@ source="
 	redwood-usb-replug.service
 	71-redwood-usb-replug.rules
 	72-redwood-bt-nowake.rules
+	10-redwood-sleep.conf
 	redwood-firmware-setup.sh
 	redwood-firmware-setup.service
 	squash_mdt.py
@@ -110,6 +111,8 @@ package() {
 	# Suspend: the Bluetooth UART wake IRQ aborts every suspend attempt
 	install -Dm644 "$srcdir"/72-redwood-bt-nowake.rules \
 		-t "$pkgdir"/usr/lib/udev/rules.d
+	install -Dm644 "$srcdir"/10-redwood-sleep.conf \
+		"$pkgdir"/usr/lib/systemd/sleep.conf.d/10-redwood.conf
 	mkdir -p "$pkgdir"/usr/lib/systemd/system/timers.target.wants
 	ln -s ../redwood-usb-reset.timer \
 		"$pkgdir"/usr/lib/systemd/system/timers.target.wants/redwood-usb-reset.timer
@@ -133,12 +136,11 @@ package() {
 		-t "$pkgdir"/usr/lib/udev/rules.d
 }
 
-
 sha512sums="
 934b74f7d5398909ea6f1e44cfaeca5d9345a8af02bd25ce4cb60ed773ec06bd8bf703bc3bcd7d4d1ef2d1f2574456ec6eca22cb3a6e07b2720e0da729d1d723  deviceinfo
 c0634ddd66ecfe4b39e8bff0b17ea141303d8827d7d498c2a9f19729566f0d5a3900c78ac8c71e8ef5d68e67c625d551e67c790ea01b103fcf38848e8aebfdf1  modules-initfs
-96d0ed8d44da688a30aff6fc12b480ee99eba9b298b0b9f38a0e93e2495474cc51cae0378139503a204652e62eee4c5d7853f61d51d851dd51fc361dcebc0ab5  ucm-redwood.conf
-1915c7bb6173b5e6ce42316bfd2a65f34ab5649aa3c4525a4e98c775c19d0cb6be782013789c68abef9e7cae703781c03263795f25efe61e0f51f486cb477b3f  ucm-HiFi.conf
+6124e6bb6a4d96d16cb8d10ad955fd96824ada6bf991e31b0ad5df38bfa288d9748d9cbd433d2dfea67af58567648ab00d73b12cc70db8ffbea39d2649008b94  ucm-redwood.conf
+5dfc018a83f9ccf4f275f8d6d3f208322b0fb687aca03f593302256043a9ea3bad24b2216261ea93309f2b9cb77a98c58dfbc0439dbc73872fa19822ee816e6a  ucm-HiFi.conf
 8c3d56f4d38b1c53726dae192af5cad0a1ff1cb424ef17b52b3640f5bfbb3d3c6758df597d8fc5f9ea515d5dbf0cb7ed0fa905202a13d053308b6249c71a8ced  60-redwood-cutout.conf
 63c7e8ef79fe8c61684b2b22d30323c4805ca1000d5ef7006f5df02775853a56d6b5f78d92ecbc88108ad103468243b2e96955755fa42ce45b94b9a10ea35a47  redwood-usb-reset.sh
 9cb8b5c5fceb9c1069c1d6bfc8265ba5080d532c7806518265684bdfd37baff4946eeeb2a53e745de290fbfc388c80342c00b65e252969402bcfe819f87d59a2  redwood-usb-reset.service
@@ -146,6 +148,7 @@ c0634ddd66ecfe4b39e8bff0b17ea141303d8827d7d498c2a9f19729566f0d5a3900c78ac8c71e8e
 57bbf2158d0e31652e782038c865496185de2bf1f64ecbbb5b2291397ee6e30d6a525d16c296f6bf5fdec61d746da5758e930cd1a9a7aa233a85a273a09a48a9  redwood-usb-replug.service
 b15ee7547b6b5189e6fad6b4744677240daa1925d3c363eb8e33203bb751cb98a4ebee6ce6b991bfa7ab15f9a6ce64fa2cc525e18750102b1a2ecde7a41eefe9  71-redwood-usb-replug.rules
 7305c0195a335b8b33fa84b65c54a0c16be60dd4448c7d6935f3fad939f962f424883863c7f919c7826c7e1b91f482860ad7043817632444b7af27571dcbbce6  72-redwood-bt-nowake.rules
+fc698a380e80cbfb54397e46637804c3204f82059ae025b618bb0d0b8a5a2189feb96f9dde5790ceb340fdd5ee627c3c425e2a4ddcc1205da9cdfe94e8e254b1  10-redwood-sleep.conf
 9f4d2f4f6461372a05f5de90a8977a42c58daee939ceb131ea7dfeb9e11e5671bdbcb9467c9dd2d0108e51336ef56059dab4f5ab23e7a3325225c7835e51e8db  redwood-firmware-setup.sh
 7bfa519b8bcb0150c65e9f458e8ab0df22569d8ad3bce7c93c7adfcf0a893d158846c6e7b5978dc2325f7d7be90e4ca18f2312c7c7bab1a27a1b8246700d3a91  redwood-firmware-setup.service
 b12e6e9bdec6b750cde615a730ffdc632253a348d728d2fa1e6e8d87bb9db60487f1d9bd28d351412f07a3d463989fabda0a185c151ffe34cb30cb8c2aa90ff2  squash_mdt.py
